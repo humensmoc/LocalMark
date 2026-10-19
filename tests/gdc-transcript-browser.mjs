@@ -151,7 +151,9 @@ try {
   await p.mouse.move(5, 5);
   await panel.getByRole("button", { name: "搜索字幕", exact: true }).click();
   await panel.getByRole("searchbox").fill("中文字幕 59");
-  assert.equal(await panel.locator(".cue").count(), 1);
+  assert.equal(await panel.locator(".cue").count(), 60);
+  assert.equal(await panel.locator("mark").count(), 1);
+  assert.equal(await panel.locator(".search-count").innerText(), "1/1");
   await panel.getByRole("searchbox").fill("");
   const frame = () =>
     p

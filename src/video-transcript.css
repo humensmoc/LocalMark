@@ -130,6 +130,10 @@ header {
   flex: 1;
   width: 0;
 }
+.search-count { flex: none; min-width: 35px; text-align: center; font-size: 11px; white-space: nowrap; }
+.search-nav:disabled { cursor: default; }
+.search-prev svg { transform: rotate(-90deg); }
+.search-next svg { transform: rotate(90deg); }
 .icon-button {
   display: inline-flex;
   align-items: center;
@@ -148,6 +152,7 @@ header {
   background: var(--hover);
   color: var(--fg);
 }
+.search-nav { width: 22px; height: 28px; }
 .tools input::placeholder {
   color: var(--muted);
 }
@@ -229,6 +234,8 @@ header {
 .cue.annotated {
   --cue-highlight-base: var(--annotation);
 }
+.cue mark { border-radius: 2px; padding: 0 1px; background: #f1cf55; color: #171717; }
+.cue mark.search-current { background: #ff923f; box-shadow: 0 0 0 2px #ff923f; }
 .cue-inserts { display: block; margin: 4px 0 7px; }
 .cue-note { display: block; white-space: pre-wrap; overflow-wrap: anywhere; margin: 3px 0; padding: 4px 7px; border-left: 3px solid var(--annotation); background: var(--hover); border-radius: 3px; cursor: pointer; }
 .cue-note-heading { display: inline-flex; align-items: center; gap: 4px; vertical-align: middle; margin-right: 3px; }
@@ -358,6 +365,10 @@ footer .search-toggle,
 footer .theme-toggle {
   width: 28px;
   height: 28px;
+}
+@media (max-width: 420px) {
+  footer:has(.search-open) { flex-wrap: wrap; }
+  footer .tools.search-open { order: 2; flex: 0 0 100%; }
 }
 .build-version {
   flex: none;

@@ -305,9 +305,22 @@ try {
     await panel.getByRole("button", { name: "搜索字幕", exact: true }).click();
     const search = panel.getByRole("searchbox");
     await search.fill("Search this");
-    assert.equal(await panel.locator(".cue").count(), 1);
+    assert.equal(await panel.locator(".cue").count(), 60);
+    assert.equal(await panel.locator("mark").count(), 1);
+    assert.equal(await panel.locator(".search-count").innerText(), "1/1");
+    await search.fill("字幕 5");
+    assert.equal(await panel.locator(".search-count").innerText(), "1/11");
+    await panel.getByRole("button", { name: "下一个匹配" }).click();
+    assert.equal(await panel.locator(".search-count").innerText(), "2/11");
+    assert.equal(await panel.locator("mark.search-current").evaluate(node => node.closest(".cue").dataset.index), "50");
+    await search.press("Shift+Enter");
+    assert.equal(await panel.locator(".search-count").innerText(), "1/11");
+    await panel.getByRole("button", { name: "上一个匹配" }).click();
+    assert.equal(await panel.locator(".search-count").innerText(), "11/11");
     await search.fill("no match");
-    assert.equal(await panel.locator(".cue").count(), 0);
+    assert.equal(await panel.locator(".cue").count(), 60);
+    assert.equal(await panel.locator(".search-count").innerText(), "0/0");
+    assert.equal(await panel.getByRole("button", { name: "下一个匹配" }).isDisabled(), true);
     await search.fill("");
     assert.equal(await panel.locator(".cues img").count(), 0);
     console.log(site, "source, placement, search passed");
@@ -325,7 +338,7 @@ try {
     await until(async () => await panel.locator('.cue[data-index="43"]').count() === 1 &&
       await panel.locator(".body").evaluate(body => body.scrollTop > 30), "locate current cue after clearing search");
     assert(await p.locator("video").evaluate(v => v.paused && Math.abs(v.currentTime - 43.4) < 0.1));
-    report.checks.push(`${site}: locate button scrolls filtered transcript to current playback cue without seeking`);
+    report.checks.push(`${site}: search counts and navigates matches without hiding cues; locate scrolls to playback without seeking`);
     if (site === "bilibili") {
       const locate = panel.getByRole("button", { name: "定位当前播放字幕" });
       const button = await locate.boundingBox();

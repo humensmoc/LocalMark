@@ -11,6 +11,7 @@ import style from "./video-transcript.css?inline";
 import { transcriptMessage } from "./transcript-async";
 import { Icon } from "./Icon";
 import { TranscriptParagraphs } from "./TranscriptParagraphs";
+import { transcriptMatches } from "./transcript-search";
 import { request } from "./protocol";
 import { colorInfo, highlightPalette, initialHighlightColor, type Color, type Library, type VideoCueRef, type VideoMark } from "./model";
 import { cueForTime, markCueRange, videoCueRef, videoMarkLabel, videoMarksForPage, videoPageUrl } from "./video-marks";
@@ -54,6 +55,7 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
     [busy, setBusy] = useState(true),
     [loadingStage, setLoadingStage] = useState("正在连接字幕扩展后台…"),
     [query, setQuery] = useState(""),
+    [searchMatch, setSearchMatch] = useState(0),
     [searchOpen, setSearchOpen] = useState(false),
     [sourceOpen, setSourceOpen] = useState(false),
     [collapsed, setCollapsed] = useState(false),
@@ -175,6 +177,7 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
   function closeSearch() {
     setSearchOpen(false);
     setQuery("");
+    setSearchMatch(0);
     searchButton.current?.focus();
   }
   function positionSource() {
@@ -494,10 +497,7 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
     }
     const index = cueForTime(data.cues, time);
     if (index < 0) return;
-    if (query && !filtered.some(item => item.index === index)) {
-      setQuery("");
-      requestAnimationFrame(() => requestAnimationFrame(() => scrollCue(index)));
-    } else scrollCue(index);
+    scrollCue(index);
   }
   async function jumpRail(mark: VideoMark) {
     if (!data) return;
@@ -621,27 +621,30 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
       setMarkBusy(false);
     }
   }
-  const filtered = useMemo(
-    () =>
-      data?.cues
-        .map((cue, index) => ({ cue, index }))
-        .filter(({ cue }) =>
-          cue.text
-            .toLocaleLowerCase()
-            .includes(query.trim().toLocaleLowerCase()),
-        ) ?? [],
-    [data, query],
-  );
+  const items = useMemo(() => data?.cues.map((cue, index) => ({ cue, index })) ?? [], [data]);
+  const matches = useMemo(() => transcriptMatches(data?.cues ?? [], query), [data, query]);
+  const activeMatch = Math.min(searchMatch, Math.max(0, matches.length - 1));
+  function moveMatch(direction: number) {
+    if (!matches.length) return;
+    setSearchMatch((activeMatch + direction + matches.length) % matches.length);
+  }
+  useEffect(() => {
+    if (!searchOpen || !matches.length || !hasTranscript || collapsed) return;
+    const frame = requestAnimationFrame(() => {
+      const body = bodyRef.current;
+      const match = body?.querySelector<HTMLElement>(`mark[data-match-order="${activeMatch}"]`);
+      if (!body || !match) return;
+      const found = match.getBoundingClientRect(), viewport = body.getBoundingClientRect();
+      body.scrollTo({ top: body.scrollTop + (found.top + found.bottom - viewport.top - viewport.bottom) / 2, behavior: "smooth" });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [activeMatch, matches, searchOpen, hasTranscript, collapsed]);
   const followIndex = data?.cues.length ? cueForTime(data.cues, playbackTime) : -1;
   useEffect(() => {
     if (!following || !hasTranscript || collapsed || followIndex < 0) return;
-    if (query && !filtered.some(item => item.index === followIndex)) {
-      setQuery("");
-      return;
-    }
     const frame = requestAnimationFrame(() => scrollCue(followIndex, true));
     return () => cancelAnimationFrame(frame);
-  }, [following, followIndex, filtered, query, hasTranscript, collapsed, paragraphSeconds]);
+  }, [following, followIndex, hasTranscript, collapsed, paragraphSeconds]);
   return (
     <section className="transcript" aria-label="LocalMark 字幕列表">
       <header>
@@ -706,13 +709,15 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
               </>
             ) : (
               <>
-                {!filtered.length && (
+                {!!query.trim() && !matches.length && (
                   <p className="message" role="status">
                     没有匹配的字幕。
                   </p>
                 )}
                 <TranscriptParagraphs
-                  items={filtered}
+                  items={items}
+                  matches={matches}
+                  activeMatch={activeMatch}
                   seconds={paragraphSeconds}
                   current={current}
                   marks={marks}
@@ -827,16 +832,30 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
                   aria-label="在字幕中搜索"
                   placeholder="在字幕中搜索"
                   value={query}
-                  onChange={(e) => setQuery(e.target.value)}
+                  onChange={(e) => {
+                    setQuery(e.target.value);
+                    setSearchMatch(0);
+                    if (e.target.value.trim()) setFollowing(false);
+                  }}
                   onKeyDown={(e) => {
                     if (e.key === "Escape") {
                       e.preventDefault();
                       e.stopPropagation();
                       closeSearch();
+                    } else if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+                      e.preventDefault();
+                      moveMatch(e.shiftKey ? -1 : 1);
                     }
                   }}
                 />
               )}
+              {searchOpen && <>
+                <span className="search-count" aria-label={`第 ${matches.length ? activeMatch + 1 : 0} 项，共 ${matches.length} 项`} role="status">
+                  {matches.length ? activeMatch + 1 : 0}/{matches.length}
+                </span>
+                <button type="button" className="icon-button search-nav search-prev" aria-label="上一个匹配" title="上一个匹配（Shift+Enter）" disabled={!matches.length} onClick={() => moveMatch(-1)}><Icon name="arrow" size={16} /></button>
+                <button type="button" className="icon-button search-nav search-next" aria-label="下一个匹配" title="下一个匹配（Enter）" disabled={!matches.length} onClick={() => moveMatch(1)}><Icon name="arrow" size={16} /></button>
+              </>}
               <button
                 ref={searchButton}
                 className="icon-button search-toggle"

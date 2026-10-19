@@ -4,6 +4,7 @@ import { colorInfo, type VideoMark } from "./model";
 import { markCueRange } from "./video-marks";
 import { Icon } from "./Icon";
 import { ScreenshotImage } from "./ScreenshotImage";
+import type { TranscriptMatch } from "./transcript-search";
 import {
   transcriptParagraphs,
   transcriptSeparator,
@@ -19,6 +20,8 @@ type Hover = {
 };
 export function TranscriptParagraphs({
   items,
+  matches,
+  activeMatch,
   seconds,
   current,
   marks,
@@ -29,6 +32,8 @@ export function TranscriptParagraphs({
   onEdit,
 }: {
   items: TranscriptItem[];
+  matches: TranscriptMatch[];
+  activeMatch: number;
   seconds: number;
   current: number;
   marks: VideoMark[];
@@ -42,6 +47,27 @@ export function TranscriptParagraphs({
     () => transcriptParagraphs(items, seconds),
     [items, seconds],
   );
+  const matchesByCue = useMemo(() => {
+    const result = new Map<number, TranscriptMatch[]>();
+    for (const match of matches)
+      result.set(match.cueIndex, [...(result.get(match.cueIndex) ?? []), match]);
+    return result;
+  }, [matches]);
+  function matchedText(item: TranscriptItem) {
+    const found = matchesByCue.get(item.index);
+    if (!found?.length) return item.cue.text;
+    const parts: React.ReactNode[] = [];
+    let offset = 0;
+    for (const match of found) {
+      parts.push(item.cue.text.slice(offset, match.start));
+      parts.push(<mark key={match.order} data-match-order={match.order} className={match.order === activeMatch ? "search-current" : ""}>
+        {item.cue.text.slice(match.start, match.end)}
+      </mark>);
+      offset = match.end;
+    }
+    parts.push(item.cue.text.slice(offset));
+    return parts;
+  }
   const [hover, setHover] = useState<Hover | null>(null);
   const [hoveredCommentId, setHoveredCommentId] = useState<string | null>(null);
   const [preview, setPreview] = useState<{ mark: VideoMark; x: number; y: number } | null>(null);
@@ -107,7 +133,7 @@ export function TranscriptParagraphs({
     if (range.commonAncestorContainer.getRootNode() !== root) return;
     const selectedItems = items.filter(item => {
       const element = node.querySelector<HTMLElement>(`.cue[data-index="${item.index}"]`);
-      return element && range.intersectsNode(element.firstChild ?? element);
+      return element && range.intersectsNode(element);
     }).sort((a, b) => a.index - b.index);
     if (!selectedItems.length) return;
     hide();
@@ -281,7 +307,7 @@ export function TranscriptParagraphs({
                       }
                     }}
                   >
-                    {item.cue.text}
+                    {matchedText(item)}
                   </span>
                   {((annotations.ending.get(item.index)?.length ?? 0) > 0 || (annotations.points.get(item.index)?.length ?? 0) > 0) && (
                     <span className="cue-inserts">
