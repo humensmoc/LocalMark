@@ -6,3 +6,10 @@ test-results/
 # Extension runtime assets must be tracked despite the Vault-wide image rule.
 !public/icons/*.png
 !dist/icons/*.png
+
+# Python backend runtime & build artifacts
+server/.venv/
+server/.pytest_cache/
+server/*.egg-info/
+**/__pycache__/
+*.pyc

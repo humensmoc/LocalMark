@@ -6,6 +6,7 @@ import { request } from "./protocol";
 import { Icon } from "./Icon";
 import { TranscriptSettings } from "./TranscriptSettings";
 import { HighlightSettings } from "./HighlightSettings";
+import { CloudSettings } from "./CloudSettings";
 import "./settings.css";
 function Settings() {
   const [lib, setLib] = useState<Library>(emptyLibrary()),
@@ -38,6 +39,10 @@ function Settings() {
         setDirectoryReady(true);
       })
       .catch((e) => setError(String(e)));
+    // Show cached library immediately so directory & stats don't appear empty while a refresh runs.
+    void request({ type: "snapshot" })
+      .then(setLib)
+      .catch(() => {});
     void run(() => request({ type: "snapshot", refresh: true }));
     const listener = (m: { type: string }) => {
       if (m.type === "changed")
@@ -148,6 +153,7 @@ function Settings() {
       </section>
       <TranscriptSettings />
       <HighlightSettings lib={lib} saved={setLib} />
+      <CloudSettings onLibraryUpdated={setLib} />
       <section>
         <h2>连接你的本地文件夹</h2>
         <p>

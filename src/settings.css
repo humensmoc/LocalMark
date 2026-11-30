@@ -283,3 +283,31 @@ article {
 .palette-setting label, .palette-setting code { white-space: nowrap; font-size: 12px; }
 .palette-setting button { margin-left: auto; padding: 5px; }
 .palette-actions { flex-wrap: wrap; }
+
+.cloud-form {
+  display: grid;
+  gap: 10px;
+  max-width: 440px;
+  margin-top: 12px;
+}
+.cloud-form label {
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+}
+.cloud-form input {
+  padding: 8px 10px;
+  border: 1px solid #3a4c5d;
+  border-radius: 6px;
+  font-size: 14px;
+  background: #0b1118;
+  color: #e1e8f0;
+}
+.cloud-summary {
+  padding: 12px 14px;
+  border: 1px solid #3a4c5d;
+  border-radius: 9px;
+  background: #0b1118;
+  color: #e1e8f0;
+  margin-bottom: 12px;
+}

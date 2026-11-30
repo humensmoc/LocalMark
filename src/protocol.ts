@@ -91,7 +91,11 @@ export type Request =
   | { type: "settings" }
   | { type: "dashboard" }
   | { type: "open"; url: string }
-  | { type: "directory-connected" };
+  | { type: "directory-connected" }
+  | { type: "cloud-status" }
+  | { type: "cloud-login"; serverUrl: string; email: string; password: string }
+  | { type: "cloud-logout" }
+  | { type: "cloud-sync-now" };
 export async function request(message: Request): Promise<Library> {
   const response = await chrome.runtime.sendMessage(message);
   if (!response?.ok)

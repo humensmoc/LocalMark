@@ -1,0 +1,10 @@
+[Unit]
+Description=Run LocalMark Daily Backup at 03:30
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+RandomizedDelaySec=5m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

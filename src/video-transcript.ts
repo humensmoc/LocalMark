@@ -45,6 +45,7 @@ export async function readVideoTranscript(
   expectedKey: string,
   refresh = false,
   source: "native" | "player" = "native",
+  prefer: "" | "human" = "",
 ): Promise<Transcript | { error: string }> {
   try {
     type Obj = Record<string, any>;
@@ -190,9 +191,15 @@ export async function readVideoTranscript(
           '.bpx-player-ctrl-subtitle-menu-item.bpx-state-active,.bpx-player-ctrl-subtitle-menu-item.active,.bpx-player-ctrl-subtitle-menu-item[aria-checked="true"]',
         )
         ?.textContent?.trim();
-      const chosen = available.find((t) => t.lan_doc === selectedLabel) ||
-        available.find((t) => addressOf(t) === active?.url) ||
-        available[0];
+      // Bulk download prefers a human-authored subtitle (lan not "ai-*") so a
+      // real CC track wins over Bilibili's AI subtitle when both exist.
+      const human = available.find((t) => !/^ai-/.test(String(t.lan)));
+      const chosen =
+        prefer === "human"
+          ? human || available[0]
+          : available.find((t) => t.lan_doc === selectedLabel) ||
+            available.find((t) => addressOf(t) === active?.url) ||
+            available[0];
       if (!chosen)
         throw Error("当前播放器没有可读取的字幕选项。");
       const address = new URL(addressOf(chosen));

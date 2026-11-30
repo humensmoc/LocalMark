@@ -1,6 +1,6 @@
 # 本地摘录 · Web Clipper
 
-面向桌面 Chrome 的本地网页批注插件。选中文字即可高亮、写评论；在侧栏给整个网页添加多个标签。JSON 保存完整标注和定位信息；设置中的「自动生成 Markdown 文档」默认关闭，开启后才为有高亮、批注或非空网页评论的网页生成阅读副本。无账号、无批注服务器、无需安装本地辅助程序。
+面向桌面 Chrome 的网页批注与摘录插件，同时提供可选的自托管云端同步服务、独立手机网页版与只读分享链接。选中文字即可高亮、写评论；支持网页元素/图片标注、视频字幕与截图标注。未登录云端时完全离线运行，JSON 保存完整标注和定位信息到本地目录；登录自托管服务器后以服务器为主存储，支持多端增量同步、图片同步、手机端阅读与只读分享。
 
 ## 安装现成版本
 
@@ -137,7 +137,106 @@ HTTP/HTTPS 站点权限用于选区标注和重访自动恢复；`scripting` 用
 
 普通页面脚本不能通过 `host.shadowRoot` 直接读取批注界面。封闭 Shadow DOM 不等同于对恶意网页的完整安全隔离；网页仍控制自身布局和正文。
 
+## 云端存储、独立网页版与服务器部署
+
+仓库内置轻量级自托管后端（`server/`，FastAPI + SQLite WAL/FTS5）与独立移动端网页版（`web/`，构建产物输出至 `server/static/` 并由同域托管），用于替代 Git 手动同步、实现图片多端同步、手机端阅读与只读链接分享。完整设计方案见 [doc/LocalMark 服务器存储迁移与网页版实施方案.md](doc/LocalMark%20服务器存储迁移与网页版实施方案.md)。
+
+### 架构与核心特性
+
+- **单域名托管**：FastAPI 同时提供 `/api/*`、静态网页版 `/` 及公开只读分享页 `/share/{token}`，消除跨域与 Cookie 问题。
+- **数据层**：SQLite（WAL 模式 + FTS5 中英文全文检索），包含 `users`、`sessions`、`user_sync_state`、`pages`、`pages_fts`、`taxonomies`、`media_files`、`shares`；数据访问封装在 `server/app/repositories/`，后续可按需平滑迁移至 PostgreSQL。
+- **鉴权与安全**：默认关闭公开注册（`ALLOW_PUBLIC_REGISTER=false`），通过服务器 CLI 创建与重置账号；网页端采用 `HttpOnly` + `Secure` Cookie（`lm_session`），Chrome 扩展采用 `Authorization: Bearer <token>`；登录接口内置 IP + 账号滑动窗口限流（默认 5 次/分钟）。
+- **增量同步与双存储**：扩展设置页「云端同步（服务器主存储）」登录后，以服务器为主数据源，本地 IndexedDB 做缓存与离线写队列（Outbox），写入遵循「先传图、再存页」，按 `sync_seq` 增量拉取（含软删除 Tombstone 与 `taxonomyRevision`），支持 `If-Match` 乐观并发 409 冲突处理。
+- **只读分享**：网页版详情页与扩展侧边栏均可生成高熵随机 Token 分享链接，默认剥离邮箱、未选中高亮、私人标签与内部 ID，图片经白名单路由 `/api/shares/{token}/media/{imageId}` 公开访问，撤销或过期后同步失效。
+
+### 服务器部署（systemd + Python venv，推荐轻量机）
+
+适合 2 核 4G 等轻量 Linux 服务器，常驻内存约数十 MB，无需额外数据库容器：
+
+```bash
+# 1. 构建网页版静态资源（在开发机或服务器上执行）
+npm ci
+npm run build:web   # 输出至 server/static/
+
+# 2. 在服务器准备目录（以 /opt/apps/localmark 与 /opt/apps/localmark-data 为例）
+mkdir -p /opt/apps/localmark /opt/apps/localmark-data/media /opt/apps/localmark-data/backups
+# 将 server/ 下的 pyproject.toml、app/、scripts/、deploy/、static/ 同步至 /opt/apps/localmark
+
+# 3. 创建虚拟环境并安装依赖（Python >= 3.10）
+cd /opt/apps/localmark
+python3 -m venv .venv
+.venv/bin/pip install --upgrade pip
+.venv/bin/pip install -e .
+
+# 4. 安装并启动 systemd 服务与每日备份定时器
+cp deploy/localmark-api.service /etc/systemd/system/
+cp deploy/localmark-backup.service /etc/systemd/system/
+cp deploy/localmark-backup.timer /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now localmark-api.service
+systemctl enable --now localmark-backup.timer
+
+# 5. 验证本机健康检查
+curl -sS http://127.0.0.1:8000/api/health
+```
+
+也支持 Docker Compose 部署，详见 [server/DEPLOYMENT.md](server/DEPLOYMENT.md) 与 [server/README.md](server/README.md)。
+
+### 账号管理（CLI）
+
+因默认关闭公开注册，在服务器上通过 CLI 管理账号：
+
+```bash
+cd /opt/apps/localmark
+export LOCALMARK_DB_PATH=/opt/apps/localmark-data/localmark.sqlite3
+
+# 创建账号（不传 --password 时会交互输入）
+.venv/bin/python -m app.cli create-user --email you@example.com --display-name "YourName"
+
+# 重置密码
+.venv/bin/python -m app.cli reset-password --email you@example.com
+
+# 查看所有账号
+.venv/bin/python -m app.cli list-users
+```
+
+### 公网 HTTPS 接入（Cloudflare Tunnel）
+
+在 Cloudflare Zero Trust → Networks → Tunnels → 对应 Tunnel → **Routes** 中点击 **`+ Add route`**（Published application）：
+
+- **Subdomain / Domain**：如 `localmark.humensmoc.com`
+- **Service URL**：`http://127.0.0.1:8000`
+
+无需开放服务器 8000 入站端口，保存后即可通过 `https://localmark.humensmoc.com` 访问网页版与 API。
+
+### 存量本地数据迁移
+
+将已有本地 `_WebCollection`（`data/**/*.json`、`分类标签.json`、`media/<pageId>/<imageId>`）一次性幂等迁移到服务器：
+
+```bash
+python server/scripts/migrate_local.py \
+  --source "/path/to/_WebCollection" \
+  --api-url "https://localmark.humensmoc.com" \
+  --email "you@example.com" \
+  --password "<你的密码>" \
+  --fetch-missing-media
+```
+
+脚本按「先传图、再存页」顺序写入，支持多台电脑重复运行按 `pageId + imageId` 幂等补齐缺失图片。
+
+### 自动备份与恢复演练
+
+- `localmark-backup.timer` 每日 `03:30` 自动执行 [server/scripts/backup.py](server/scripts/backup.py)：使用 SQLite 在线 `backup()` 生成一致性副本、自动跑 `PRAGMA integrity_check` 与恢复校验、连同 `media/` 归档到 `/opt/apps/localmark-data/backups/YYYY-MM-DD/`，默认保留 14 天。
+- **异地备份到 NAS**：在服务器 `/opt/apps/localmark-data/backup.env` 中配置 `LOCALMARK_BACKUP_RSYNC_DEST=user@nas:/path/to/localmark-backups/`（服务器推），或由家里 NAS 每日定时执行 `rsync -az liserverlite:/opt/apps/localmark-data/backups/ /nas/backups/localmark/`（NAS 主动拉，无需暴露 NAS 公网）。
+- **手动演练恢复校验**：
+  ```bash
+  /opt/apps/localmark/.venv/bin/python /opt/apps/localmark/scripts/backup.py \
+    --verify-restore /opt/apps/localmark-data/backups/YYYY-MM-DD
+  ```
+
 ## 开发与测试
+
+使用 Node.js 22（扩展与网页版）与 Python 3.10+（后端），前端命令在仓库根目录运行（`npm run build` 构建扩展、`npm run build:web` 构建网页版、`npm test` 运行 Vitest），后端测试在 `server/` 目录运行 `.venv/Scripts/pytest.exe -v`。
 
 使用 Node.js 22，所有命令在本项目目录运行：
 

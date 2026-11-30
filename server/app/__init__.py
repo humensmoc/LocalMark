@@ -1,0 +1,1 @@
+"""LocalMark backend application package."""

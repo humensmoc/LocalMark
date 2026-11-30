@@ -26,8 +26,24 @@ import { DirectoryFiles } from "./files";
 import { deletePageData } from "./page-delete";
 import { SyncEngine } from "./sync";
 import { mergeSyncResult } from "./sync-state";
+import {
+  cloudLogin,
+  cloudLogout,
+  loadCloudAuth,
+  RemoteApiStore,
+  saveCloudAuth,
+  type CloudAuth,
+} from "./cloud-store";
+import {
+  emptyCloudSyncState,
+  enqueueOp,
+  HybridCloudSync,
+  parseMediaPath,
+  type CloudSyncState,
+} from "./cloud-sync";
 import { openSidePanelFromPage } from "./page-bridge";
 import { transcriptRequest } from "./video-transcript";
+import { runFavBulk } from "./fav-bulk-run";
 import { gdcPlaybackRequest } from "./gdc-transcript";
 import type { Request } from "./protocol";
 import { prepareMetadataImport, validateImportBatch, type ImportRequest } from "./metadata-import";
@@ -65,6 +81,30 @@ const serialFiles = <T>(fn: () => Promise<T>): Promise<T> => {
   fileQueue = next.catch(() => {});
   return next;
 };
+// Cloud sync runs on its own queue so a slow/stalled local folder scan never blocks cloud login or sync.
+let cloudQueue: Promise<unknown> = Promise.resolve();
+const serialCloud = <T>(fn: () => Promise<T>): Promise<T> => {
+  const next = cloudQueue.then(fn, fn);
+  cloudQueue = next.catch(() => {});
+  return next;
+};
+async function loadCloudState(): Promise<CloudSyncState> {
+  return (await db.get<CloudSyncState>("cloud:state")) ?? emptyCloudSyncState();
+}
+async function saveCloudState(state: CloudSyncState): Promise<void> {
+  await db.set("cloud:state", state);
+}
+async function loadMediaBlobForCloud(mediaPath: string): Promise<Blob | null> {
+  const cached = await db.get<Blob>(`cloud:media:${mediaPath}`);
+  if (cached) return cached;
+  try {
+    const root = await db.get<FileSystemDirectoryHandle>("root");
+    if (root && (await root.queryPermission({ mode: "read" })) === "granted") {
+      return await new DirectoryFiles(root).readBlob(mediaPath);
+    }
+  } catch {}
+  return null;
+}
 async function sync(ids?: ReadonlySet<string>, resolution?: { pageId?: string; choice: "local" | "disk" }) {
   const before = await serial(library);
   const lib = structuredClone(before);
@@ -72,6 +112,28 @@ async function sync(ids?: ReadonlySet<string>, resolution?: { pageId?: string; c
     const latest = mergeSyncResult(await library(), before, lib);
     await db.set("library", latest);
   });
+  const cloudAuth = await loadCloudAuth();
+  if (cloudAuth) {
+    const state = await loadCloudState();
+    const engine = new HybridCloudSync(new RemoteApiStore(cloudAuth), loadMediaBlobForCloud);
+    try {
+      if (resolution) {
+        if (resolution.pageId) await engine.resolvePageConflict(lib, state, resolution.pageId, resolution.choice);
+        else await engine.resolveTaxonomyConflict(lib, state, resolution.choice);
+      } else {
+        await engine.syncAll(lib, state);
+      }
+      await saveCloudState(state);
+      await persist();
+    } catch (e) {
+      if (resolution) throw e;
+      state.lastError = e instanceof Error ? e.message : String(e);
+      lib.status = "云端同步暂不可用（已暂存本地队列）：" + state.lastError;
+      await saveCloudState(state);
+      await persist();
+    }
+    return;
+  }
   const root = await db.get<FileSystemDirectoryHandle>("root");
   if (!root) {
     if (resolution) throw Error("请先在设置中连接并授权文件夹");
@@ -126,18 +188,23 @@ function scheduleSync(id = "") {
   flushTimer = setTimeout(() => {
     flushTimer = undefined;
     flushQueued = true;
-    void serialFiles(async () => {
-      const ids = new Set([...pendingPages].filter(Boolean));
-      pendingPages.clear();
-      try {
-        await sync(ids);
-        await notify();
-      } finally {
-        flushQueued = false;
-        const next = pendingPages.values().next().value;
-        if (pendingPages.size) scheduleSync(next);
-      }
-    }).catch(() => {});
+    void (async () => {
+      const runner = (await loadCloudAuth()) ? serialCloud : serialFiles;
+      await runner(async () => {
+        const ids = new Set([...pendingPages].filter(Boolean));
+        pendingPages.clear();
+        try {
+          await sync(ids);
+          await notify();
+        } finally {
+          flushQueued = false;
+          const next = pendingPages.values().next().value;
+          if (pendingPages.size) scheduleSync(next);
+        }
+      });
+    })().catch(() => {
+      flushQueued = false;
+    });
   }, 750);
 }
 async function savePage(m: Extract<Request, { type: "save-page" }>, sender: chrome.runtime.MessageSender) {
@@ -180,10 +247,15 @@ async function savePage(m: Extract<Request, { type: "save-page" }>, sender: chro
   else entry.page.annotations.push(mark);
   entry.page.updatedAt = time;
   entry.dirty = entry.mdDirty = true;
+  const hasCloud = !!(await loadCloudAuth());
   const hasRoot = !!(await db.get<FileSystemDirectoryHandle>("root"));
-  const status = hasRoot ? "已暂存浏览器，正在写入文件" : "尚未连接文件夹；已暂存浏览器，待同步";
+  const status = hasCloud
+    ? "已暂存浏览器，正在同步到云端"
+    : hasRoot
+      ? "已暂存浏览器，正在写入文件"
+      : "尚未连接文件夹；已暂存浏览器，待同步";
   await db.saveLibraryEntry(id, entry, { lastColor: mark.color, status });
-  if (hasRoot) scheduleSync(id);
+  if (hasCloud || hasRoot) scheduleSync(id);
   scheduleNotify();
   return { entry, status, lastColor: mark.color };
 }
@@ -574,6 +646,24 @@ async function dispatch(m: Request | ImportRequest, sender: chrome.runtime.Messa
     if (!/^[a-f0-9]{16}$/.test(m.pageId)) throw Error("网页 ID 无效。");
     return serialFiles(async () => {
       await sync(new Set([m.pageId]));
+      const cloudAuth = await loadCloudAuth();
+      if (cloudAuth) {
+        const next = await serial(async () => {
+          const lib = await library();
+          const entry = lib.entries[m.pageId];
+          if (!entry || entry.page.updatedAt !== m.expectedUpdatedAt)
+            throw Error("网页数据已改变，请刷新侧栏后重试。");
+          delete lib.entries[m.pageId];
+          const state = await loadCloudState();
+          enqueueOp(state, { kind: "delete-page", pageId: m.pageId, queuedAt: Date.now() });
+          await saveCloudState(state);
+          await db.set("library", lib);
+          return lib;
+        });
+        await sync();
+        await notify();
+        return await serial(library);
+      }
       const files = await videoRoot("readwrite");
       const next = await serial(async () => {
         const lib = await library();
@@ -604,7 +694,8 @@ async function dispatch(m: Request | ImportRequest, sender: chrome.runtime.Messa
       const current = await library();
       const currentId = Object.values(current.entries).find(entry => entry.page.url === url)?.page.id ?? await pageId(url);
       if (isLibraryUI(sender)) await sync(new Set([currentId]));
-      if (m.imageSource !== undefined) await videoRoot("readwrite");
+      const cloudAuth = await loadCloudAuth();
+      if (m.imageSource !== undefined && !cloudAuth) await videoRoot("readwrite");
       const image = m.imageSource === undefined ? null : await downloadElementImage(m.imageSource);
       return serial(async () => {
         const lib = await library();
@@ -618,12 +709,18 @@ async function dispatch(m: Request | ImportRequest, sender: chrome.runtime.Messa
         const oldPath = old?.imagePath;
         if (!image && (!oldPath || (m.mark.anchor.kind === "element" && m.mark.anchor.tag === "img")))
           return handle(m, sender);
-        const files = await videoRoot("readwrite");
         const imageId = old?.id ?? crypto.randomUUID();
         const path = image ? (oldPath ?? `media/${id}/${imageId}.png`) : oldPath!;
+        if (cloudAuth && !(await db.get<FileSystemDirectoryHandle>("root"))) {
+          if (image) await db.set(`cloud:media:${path}`, image);
+          return handle(m, sender, image ? { id: imageId, path } : undefined);
+        }
+        const files = await videoRoot("readwrite");
         const backup = oldPath ? await files.readBlob(oldPath) : null;
-        if (image) await files.writeBlob(path, image);
-        else if (backup) await files.remove(path);
+        if (image) {
+          await files.writeBlob(path, image);
+          if (cloudAuth) await db.set(`cloud:media:${path}`, image);
+        } else if (backup) await files.remove(path);
         try { return await handle(m, sender, image ? { id: imageId, path } : undefined); }
         catch (error) {
           if (backup) await files.writeBlob(path, backup);
@@ -722,9 +819,93 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     reply({ ok: true, version: chrome.runtime.getManifest().version });
     return false;
   }
+  if (message?.type === "fav-bulk-start") {
+    const tabId = sender.tab?.id;
+    if (sender.id !== chrome.runtime.id || sender.frameId !== 0 || tabId === undefined) {
+      reply({ ok: false, error: "请求无效。" });
+      return false;
+    }
+    // Long-running: acknowledge now, stream progress/results via tabs.sendMessage.
+    void runFavBulk(message, tabId);
+    reply({ ok: true });
+    return false;
+  }
   if (message?.type === "video-transcript" || message?.type === "video-playback") {
     void (message.type === "video-playback" ? gdcPlaybackRequest(message, sender) : transcriptRequest(message, sender)).then(data => reply({ ok: true, data }),
       error => reply({ ok: false, error: error instanceof Error ? error.message : String(error) }));
+    return true;
+  }
+  if (message?.type === "cloud-status") {
+    void (async () => {
+      if (sender.id !== chrome.runtime.id) throw Error("来源不受信任");
+      const auth = await loadCloudAuth();
+      const state = await loadCloudState();
+      return { auth, state };
+    })().then(data => reply({ ok: true, data }), error => reply({ ok: false, error: error instanceof Error ? error.message : String(error) }));
+    return true;
+  }
+  if (message?.type === "cloud-login") {
+    void serialCloud(async () => {
+      if (sender.id !== chrome.runtime.id) throw Error("来源不受信任");
+      const prev = await loadCloudAuth();
+      const auth: CloudAuth = await cloudLogin(message.serverUrl, message.email, message.password);
+      await saveCloudAuth(auth);
+      if (!prev || prev.serverUrl !== auth.serverUrl || prev.user.email !== auth.user.email) {
+        await saveCloudState(emptyCloudSyncState());
+      }
+      await sync();
+      await notify();
+      const state = await loadCloudState();
+      const lib = await serial(library);
+      return { auth, state, library: lib };
+    }).then(data => reply({ ok: true, data }), error => reply({ ok: false, error: error instanceof Error ? error.message : String(error) }));
+    return true;
+  }
+  if (message?.type === "cloud-logout") {
+    void serialCloud(async () => {
+      if (sender.id !== chrome.runtime.id) throw Error("来源不受信任");
+      const auth = await loadCloudAuth();
+      if (auth) await cloudLogout(auth);
+      await saveCloudAuth(null);
+      const state = await loadCloudState();
+      await notify();
+      return { auth: null, state };
+    }).then(data => reply({ ok: true, data }), error => reply({ ok: false, error: error instanceof Error ? error.message : String(error) }));
+    return true;
+  }
+  if (message?.type === "cloud-sync-now") {
+    void serialCloud(async () => {
+      if (sender.id !== chrome.runtime.id) throw Error("来源不受信任");
+      const auth = await loadCloudAuth();
+      if (!auth) throw Error("请先登录云端账号。");
+      await sync();
+      await notify();
+      const state = await loadCloudState();
+      const lib = await serial(library);
+      return { auth, state, library: lib };
+    }).then(data => reply({ ok: true, data }), error => reply({ ok: false, error: error instanceof Error ? error.message : String(error) }));
+    return true;
+  }
+  if (message?.type === "cloud-share-page") {
+    void serialCloud(async () => {
+      if (sender.id !== chrome.runtime.id || typeof message.pageId !== "string") throw Error("请求无效。");
+      const auth = await loadCloudAuth();
+      if (!auth) throw Error("请先在设置中登录云端同步，再生成分享链接。");
+      await sync();
+      const store = new RemoteApiStore(auth);
+      const created = await store.createShare(message.pageId, {
+        annotationIds: Array.isArray(message.annotationIds) ? message.annotationIds : undefined,
+        videoMarkIds: Array.isArray(message.videoMarkIds) ? message.videoMarkIds : undefined,
+        includeComment: Boolean(message.includeComment),
+        expiresInDays: typeof message.expiresInDays === "number" ? message.expiresInDays : null,
+      });
+      return {
+        ...created,
+        shareUrl: created.shareUrl.startsWith("http")
+          ? created.shareUrl
+          : `${auth.serverUrl}${created.sharePath}`,
+      };
+    }).then(data => reply({ ok: true, data }), error => reply({ ok: false, error: error instanceof Error ? error.message : String(error) }));
     return true;
   }
   if (message?.type === "video-image" || message?.type === "element-image") {
@@ -737,8 +918,25 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
         : Object.values(lib.entries).flatMap(entry => entry.page.annotations)
           .find(mark => mark.id === message.id && mark.anchor.kind === "element" && mark.anchor.tag === "img")?.imagePath;
       if (!path) throw Error("图片记录不存在。");
-      const image = await (await videoRoot("read")).readBlob(path);
-      if (!image) throw Error("本地图片文件已移走。");
+      let image: Blob | null = null;
+      try {
+        const root = await db.get<FileSystemDirectoryHandle>("root");
+        if (root && (await root.queryPermission({ mode: "read" })) === "granted") {
+          image = await new DirectoryFiles(root).readBlob(path);
+        }
+      } catch {}
+      if (!image) {
+        image = (await db.get<Blob>(`cloud:media:${path}`)) ?? null;
+      }
+      if (!image) {
+        const cloudAuth = await loadCloudAuth();
+        const parsed = parseMediaPath(path);
+        if (cloudAuth && parsed) {
+          image = await new RemoteApiStore(cloudAuth).downloadMedia(parsed.pageId, parsed.imageId);
+          if (image) await db.set(`cloud:media:${path}`, image);
+        }
+      }
+      if (!image) throw Error("图片文件不可用。");
       return imagePreview(image);
     })().then(data => reply({ ok: true, data }), error => reply({ ok: false, error: String(error) }));
     return true;
@@ -769,15 +967,25 @@ void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true });
 void chrome.alarms.create("retry-sync", { periodInMinutes: 1 });
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === "retry-sync")
-    void serialFiles(async () => {
-      if (!await db.get<FileSystemDirectoryHandle>("root")) return;
-      const lib = await serial(library);
-      const ids = new Set(Object.entries(lib.entries)
-        .filter(([, e]) => e.dirty || e.mdDirty || e.issue?.kind === "io")
-        .map(([id]) => id));
-      if (ids.size || lib.taxonomyDirty || lib.taxonomyIssue) {
-        await sync(ids);
-        await notify();
+    void (async () => {
+      const cloudAuth = await loadCloudAuth();
+      if (cloudAuth) {
+        await serialCloud(async () => {
+          await sync();
+          await notify();
+        });
+        return;
       }
-    }).catch(() => {});
+      await serialFiles(async () => {
+        if (!await db.get<FileSystemDirectoryHandle>("root")) return;
+        const lib = await serial(library);
+        const ids = new Set(Object.entries(lib.entries)
+          .filter(([, e]) => e.dirty || e.mdDirty || e.issue?.kind === "io")
+          .map(([id]) => id));
+        if (ids.size || lib.taxonomyDirty || lib.taxonomyIssue) {
+          await sync(ids);
+          await notify();
+        }
+      });
+    })().catch(() => {});
 });

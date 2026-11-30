@@ -1,0 +1,18 @@
+[Unit]
+Description=LocalMark FastAPI Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/apps/localmark
+Environment=LOCALMARK_DB_PATH=/opt/apps/localmark-data/localmark.sqlite3
+Environment=LOCALMARK_MEDIA_DIR=/opt/apps/localmark-data/media
+Environment=ALLOW_PUBLIC_REGISTER=false
+Environment=LOCALMARK_COOKIE_SECURE=true
+ExecStart=/opt/apps/localmark/.venv/bin/uvicorn app.asgi:app --host 127.0.0.1 --port 8000
+Restart=on-failure
+RestartSec=3s
+
+[Install]
+WantedBy=multi-user.target

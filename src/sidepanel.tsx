@@ -515,6 +515,32 @@ function App({ windowId, initial }: { windowId: number; initial: Drafts }) {
                 />
                 <div className="url">{url}</div>
                 <PageMetadataLocation key={`metadata:${url}`} pageId={current?.id} library={lib} tell={tell} onDeleted={setLib} />
+                {current && (current.annotations.length > 0 || (current.videoMarks?.length ?? 0) > 0) && (
+                  <div className="row tools wrap" style={{ marginTop: 4 }}>
+                    <button
+                      type="button"
+                      title="生成只读分享链接并复制到剪贴板"
+                      onClick={() => {
+                        void chrome.runtime
+                          .sendMessage({ type: "cloud-share-page", pageId: current.id, includeComment: false })
+                          .then(async (reply) => {
+                            if (!reply?.ok) throw Error(reply?.error || "生成分享链接失败");
+                            const shareUrl = String(reply.data.shareUrl);
+                            try {
+                              await navigator.clipboard.writeText(shareUrl);
+                              tell(`已复制分享链接：${shareUrl}`);
+                            } catch {
+                              tell(`分享链接已生成：${shareUrl}`);
+                            }
+                          })
+                          .catch((e) => tell(e instanceof Error ? e.message : String(e)));
+                      }}
+                    >
+                      <Icon name="link" size={14} />
+                      分享此页
+                    </button>
+                  </div>
+                )}
                 <PageRating
                   key={`rating:${url}`}
                   rating={current?.rating}

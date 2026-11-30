@@ -1,0 +1,13 @@
+[Unit]
+Description=LocalMark Daily Online SQLite and Media Backup
+After=localmark-api.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/apps/localmark
+EnvironmentFile=-/opt/apps/localmark-data/backup.env
+Environment=LOCALMARK_DB_PATH=/opt/apps/localmark-data/localmark.sqlite3
+Environment=LOCALMARK_MEDIA_DIR=/opt/apps/localmark-data/media
+Environment=LOCALMARK_BACKUP_DIR=/opt/apps/localmark-data/backups
+Environment=LOCALMARK_BACKUP_RETAIN_DAYS=14
+ExecStart=/opt/apps/localmark/.venv/bin/python /opt/apps/localmark/scripts/backup.py

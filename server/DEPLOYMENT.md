@@ -1,58 +1,133 @@
-# 部署方案
+# 服务器部署指南
 
-## 最简单的 ECS 部署
+本文档说明如何将 LocalMark 后端（FastAPI + SQLite WAL/FTS5）与独立网页版（`server/static/`）部署到 Linux 服务器，并通过 Cloudflare Tunnel 或反向代理提供公网 HTTPS。
 
-原型阶段可以直接在服务器上运行：
+## 方式一：systemd + Python venv（推荐轻量服务器）
+
+适合 2 核 4G 等内存/磁盘偏紧的服务器，常驻占用低、维护直接。
+
+### 1. 构建网页版静态产物
+
+在开发机（或已装 Node.js 22 的服务器）执行：
 
 ```bash
-git clone <仓库地址>
-cd LocalMark
+npm ci
+npm run build:web
+```
+
+构建产物会输出到 `server/static/`（`index.html` 与 `assets/*`），FastAPI 会自动托管 `/`、`/assets/*` 与 `/share/{token}`。
+
+### 2. 部署后端代码与虚拟环境
+
+假设服务器应用目录为 `/opt/apps/localmark`，持久化数据目录为 `/opt/apps/localmark-data`：
+
+```bash
+mkdir -p /opt/apps/localmark /opt/apps/localmark-data/media /opt/apps/localmark-data/backups
+# 将仓库 server/ 下的 pyproject.toml、app/、scripts/、deploy/、static/ 上传或同步到 /opt/apps/localmark
+
+cd /opt/apps/localmark
+python3 -m venv .venv
+.venv/bin/pip install --upgrade pip
+.venv/bin/pip install -e .
+```
+
+### 3. 安装 systemd 服务与定时备份
+
+```bash
+cp /opt/apps/localmark/deploy/localmark-api.service /etc/systemd/system/
+cp /opt/apps/localmark/deploy/localmark-backup.service /etc/systemd/system/
+cp /opt/apps/localmark/deploy/localmark-backup.timer /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now localmark-api.service
+systemctl enable --now localmark-backup.timer
+
+# 检查状态与本机健康检查
+systemctl is-active localmark-api.service
+curl -sS http://127.0.0.1:8000/api/health
+```
+
+### 4. 创建正式账号
+
+服务默认关闭公开注册（`ALLOW_PUBLIC_REGISTER=false`），使用 CLI 建号或改密：
+
+```bash
+cd /opt/apps/localmark
+export LOCALMARK_DB_PATH=/opt/apps/localmark-data/localmark.sqlite3
+.venv/bin/python -m app.cli create-user --email you@example.com --display-name "YourName"
+# 重置密码：
+.venv/bin/python -m app.cli reset-password --email you@example.com
+```
+
+### 5. 更新上线（代码或网页版变更后）
+
+```bash
+# 重新构建 web 并同步 server/app 与 server/static 到 /opt/apps/localmark 后：
+systemctl restart localmark-api.service
+systemctl is-active localmark-api.service
+```
+
+---
+
+## 方式二：Docker Compose 部署
+
+```bash
+npm run build:web
 docker compose -f server/docker-compose.yml up -d --build
-curl http://127.0.0.1:8000/api/health
+curl -sS http://127.0.0.1:8000/api/health
 ```
 
-数据库文件位于 Docker volume `localmark-data` 中。生产前需要把它替换成 PostgreSQL，或至少安排 SQLite 文件备份。
+数据持久化在 Docker volume `localmark-data`（挂载到容器 `/data`）。在容器内执行 CLI 建号：
 
-## 外部访问方案
-
-### 方案一：Cloudflare Tunnel
-
-在现有 cloudflared 配置中新增：
-
-```yaml
-ingress:
-  - hostname: api.humensmoc.com
-    service: http://127.0.0.1:8000
-  - hostname: stats.humensmoc.com
-    service: http://127.0.0.1:<umami-port>
-  - service: http_status:404
+```bash
+docker compose -f server/docker-compose.yml exec localmark-api \
+  python -m app.cli create-user --email you@example.com --display-name "YourName"
 ```
 
-这种方式不需要额外开放 API 入站端口，适合延续当前服务器结构。
+---
 
-### 方案二：公网 IP + Caddy
+## 公网 HTTPS 接入
 
-DNS 的 `api.humensmoc.com` 指向 ECS 公网 IP，Caddy 读取 `server/Caddyfile.example` 的反向代理配置并自动管理 HTTPS。此时安全组只开放 80 和 443，8000 只允许本机访问。
+### 方案 A：Cloudflare Tunnel（推荐，无需开放入站端口）
 
-### 方案三：公网 IP + Nginx
+- **Dashboard 远程托管 Tunnel（`--token-file` 模式）**：在 Cloudflare Zero Trust → Networks → Tunnels → 对应 Tunnel → **Routes** 中点击 **`+ Add route`**（Published application），填写子域名（如 `localmark.humensmoc.com`）与 Service URL `http://127.0.0.1:8000`。
+- **本地配置文件模式**：在 `cloudflared` ingress 中新增：
+  ```yaml
+  ingress:
+    - hostname: localmark.humensmoc.com
+      service: http://127.0.0.1:8000
+  ```
 
-Nginx 负责反向代理，另配 Certbot 或其他 ACME 客户端申请证书。它更常见、资料更多，但 HTTPS 和证书续期需要更多配置。
+### 方案 B：公网 IP + Caddy / Nginx
 
-## Caddy、Nginx 和 Tunnel 的关系
+参考 [Caddyfile.example](Caddyfile.example) 将域名反向代理到 `127.0.0.1:8000`，仅开放 80/443，不要直接暴露 8000 端口。
 
-- Caddy/Nginx：服务器上的反向代理，负责接收 HTTP/HTTPS 请求并转发到 API；
-- Cloudflare Tunnel：从服务器主动连到 Cloudflare 的访问通道；
-- 三者不是同一种东西，也不一定同时使用；
-- 可以是 Tunnel → API，也可以是 Caddy → API，也可以是 Tunnel → Caddy → API。
+---
 
-当前原型推荐先使用：
+## 每日备份与异地容灾
 
-```text
-Cloudflare Tunnel → 127.0.0.1:8000
-```
+- `localmark-backup.timer` 每日 `03:30` 运行 `scripts/backup.py`，执行 SQLite 在线 `backup()`、`PRAGMA integrity_check`、恢复校验与 `media/` 复制，默认保留 14 天。
+- **手动触发与恢复演练**：
+  ```bash
+  systemctl start localmark-backup.service
+  /opt/apps/localmark/.venv/bin/python /opt/apps/localmark/scripts/backup.py \
+    --verify-restore /opt/apps/localmark-data/backups/$(date +%F)
+  ```
+- **异地同步到 NAS**：
+  - **推荐（NAS 主动拉）**：在家里 NAS 上配置定时任务，通过 SSH 执行 `rsync -az <服务器>:/opt/apps/localmark-data/backups/ /你的NAS目录/`，无需将 NAS 暴露到公网。
+  - **可选（服务器主动推）**：在 `/opt/apps/localmark-data/backup.env` 写入 `LOCALMARK_BACKUP_RSYNC_DEST=user@nas:/path/to/localmark-backups/` 并配好 SSH 免密登录。
 
-稳定后再决定是否改为：
+---
 
-```text
-公网 DNS → Caddy → 127.0.0.1:8000
-```
+## 常用环境变量
+
+| 变量名 | 默认值 | 说明 |
+| --- | --- | --- |
+| `LOCALMARK_DB_PATH` | `server/data/localmark.sqlite3` | SQLite 数据库路径 |
+| `LOCALMARK_MEDIA_DIR` | `<db_dir>/media` | 图片媒体持久化目录 |
+| `LOCALMARK_STATIC_DIR` | `server/static` | 网页版静态构建产物目录 |
+| `ALLOW_PUBLIC_REGISTER` | `false` | 是否开放公开注册（生产建议保持 `false`） |
+| `LOCALMARK_COOKIE_SECURE` | `true` | Cookie `Secure` 标记（纯本地 HTTP 调试时可设为 `false`） |
+| `LOCALMARK_SESSION_DAYS` | `30` | 会话滑动有效期（天） |
+| `LOCALMARK_MAX_MEDIA_BYTES` | `20971520` | 单张图片大小上限（默认 20 MB） |
+| `LOCALMARK_LOGIN_RATE_LIMIT_MAX` | `5` | 登录限流阈值（次/窗口） |
+| `LOCALMARK_BACKUP_RSYNC_DEST` | 空 | 可选，备份完成后的 `rsync` 远端目标 |

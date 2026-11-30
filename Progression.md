@@ -4,7 +4,7 @@
 
 ## 阅读说明
 
-- 当前核对版本：**0.3.49**。package、lock 顶层/根包及 public/dist manifest 一致，内容脚本内嵌构建版本为 0.3.49。重新加载扩展并刷新网页后应核对侧栏底部 v0.3.49；本地验证不代表用户当前页面已更新。
+- 当前核对版本：**0.3.54**。package、lock 顶层/根包及 public/dist manifest 一致，构建版本为 0.3.54。重新加载扩展并刷新网页后应核对侧栏底部 v0.3.54；本地验证不代表用户当前页面已更新。
 - 早期使用 `1.0.0`—`1.0.10`，2026-09-17 明确尚未正式发布，纠正为 `0.1.10`，之后使用 `0.x.y`。以下保留真实旧编号，按演进时间倒序，而非按主版本数值排序。
 - 历史依据为 Codex 对话、当前仓库 Git 历史及 [TESTING.md](TESTING.md)。下文“历史验证”仅转述当时记录，本次建档没有重新运行产品测试。对话来源编号见文末。
 - `0.2.9`、`0.2.18` 是可确认的中间构建；`0.2.19` 已交付卡片调整，但翻译功能最终以 `0.2.21` 整合交付。不能把版本递增次数等同于独立发布次数。
@@ -12,12 +12,99 @@
 
 ## 0.3 系列：字幕段落阅读与标注交互
 
+### 0.3.54 · 2026-11-30 · 只读分享链接与快照（阶段 5）
+
+- 原因：按《LocalMark 服务器存储迁移与网页版实施方案》完成阶段 5，支持勾选高亮与图片生成公开只读分享链接，无需对方登录或安装扩展，撤销后链接与图片同步失效。
+- 新增（后端 Shares API，`server/app/`）：
+  - `repositories/base.py` 与 `repositories/sqlite_repo.py`：新增 `ShareRecord`、`ShareRepository` 与 `SqliteShareRepository`（写入 `shares` 表，仅存高熵 Token 的 SHA-256 哈希、脱敏快照 JSON 与选中图片白名单）。
+  - `services/shares.py` 与 `routes/shares.py`：实现 `POST /api/shares`、`GET /api/me/shares`、`DELETE /api/shares/{shareId}`，以及免登录公开接口 `GET /api/shares/{token}` 与 `GET /api/shares/{token}/media/{imageId}`。快照默认剥离邮箱、未选中高亮/视频标注、私人标签、分类与内部 ID，并将图片路径改写为白名单公开路由；撤销或过期后快照与图片同步返回 `404`。
+  - `main.py`：挂载 `shares_router`，并对 `/share/{token}` 返回网页版 SPA 入口。
+- 新增（网页版分享，`web/`）：
+  - `web/src/SharePublicView.tsx`：免登录公开只读分享页 `/share/{token}`，展示创建者显示名、标题与原链接、精选高亮/批注/视频标注时间戳、白名单图片灯箱与「导出快照 JSON」按钮。
+  - `web/src/App.tsx` 与 `web/src/api.ts`：文章详情页新增「分享」勾选模式（可逐条勾选高亮/视频标注、可选包含网页评论、可选有效期 7 天/30 天/永久、生成并复制链接与预览）；顶部新增「我的分享」管理页，可查看历史分享状态并一键撤销。
+- 新增（扩展端分享，`src/`）：
+  - `src/cloud-store.ts`、`src/background.ts`、`src/sidepanel.tsx`：新增 `createShare` 与 `cloud-share-page` 消息（先触发云端同步再创建分享），侧边栏当前页面新增「分享此页」按钮，一键生成并复制分享链接。
+- 从 `0.3.53` 递增至 `0.3.54`，同步 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json` 并重建 `dist` 与 `server/static`。
+- 验证：
+  - 后端 `server/.venv/Scripts/pytest.exe -v` 5 个文件共 **12 项全部通过**（含新增 `server/tests/test_shares.py`，覆盖隐私脱敏、图片白名单、跨用户撤销隔离及撤销后快照与图片同步失效）。
+  - 扩展与前端 `npm run build`、`npm run build:web` 及 Vitest **28 个文件、272 项全部通过**。
+  - 已部署至 `liserverlite` 并重启 `localmark-api.service`（`active`）；公网 HTTPS 验证 `/api/health`（200）、`/share/test-probe`（200）、`/api/shares/test-probe`（404 有效路由响应）及新版前端静态资源 `/assets/index-Do5S9lzH.js`（200）通过（因用户已重置登录密码，未以旧初始密码跑线上登录写测）。
+- 未验证：真实 Chrome 重载 `v0.3.54` 侧栏点击「分享此页」与无痕浏览器打开真实分享链接的端到端实测待用户现场核验。
+
+#### 会话补充
+
+- 2026-11-30 · `share-in-context-highlight-architecture`：讨论如何在免登录分享页实现“像插件一样在原文上原位展示高亮与批注”的效果。说明因浏览器同源策略与 `X-Frame-Options`/`CSP` 限制，无法直接向跨域第三方网页注入高亮；对比三种方案：①推荐方案 A（扩展/后端提取 Readability 干净正文 HTML 清洗后存入快照，分享页复用 `src/anchors.ts` 原位定位高亮并支持点击/悬停看批注，兼顾阅读体验、安全与磁盘体积）；②方案 B（SingleFile 整页 DOM+CSS 快照，还原度最高但体积大、移动端体验弱）；③方案 C（服务端反向代理注入，不推荐，易被反爬且有安全与失效风险）。另可叠加 `#:~:text=` 原文直达链接。本轮仅方案讨论，无插件功能改动，不升版、不构建。
+- 2026-11-30 · `video-share-and-extension-mechanism-qa`：解答用户两个问题：①确认方案 A（Readability 正文快照）不适用于视频标注，但在免登录分享页中视频可结合官方嵌入播放器（YouTube/B站）或带时间戳跳转链接 + 字幕上下文/截图呈现，而在原站播放器进度条上直接叠加交互仍依赖插件；②结合源码说明插件现有三类标注的底层机制：文字高亮基于 `TextAnchor`（`exact`/`prefix`/`suffix`/`start`/`end`/`path`）+ CSS Custom Highlight API（`CSS.highlights`）不破坏 DOM；元素/图片标注基于 `ElementAnchor`（选择器与资源特征）+ 坐标浮层与本地/云端图片文件；视频标注通过 `video-native.js` 只读捕获播放器字幕响应并按 `videoKey` + `time` + `from/to` 控制 `<video>` 跳转。本轮仅技术说明，无插件功能改动，不升版、不构建。
+- 2026-11-30 · `readme-server-deploy-docs-and-git-push`：更新根目录 `README.md`、`server/DEPLOYMENT.md` 与 `server/README.md`，补齐云端存储架构、systemd + Python venv / Docker 部署步骤、CLI 账号管理、Cloudflare Tunnel 接入、存量迁移脚本及每日在线备份与恢复演练说明；恢复本地测试库 `server/data/localmark.sqlite3` 避免提交脏数据，整理提交工作区全部改动并推送至 `origin/master`。本轮无插件功能改动，版本保持 `0.3.54`，不重建 `dist`。
+
+### 0.3.53 · 2026-11-30 · 修复 MV3 Service Worker `fetch` 非法调用与深色模式云端卡片样式
+
+- 原因：用户在 v0.3.52 设置页成功登录后，云端同步报错 `Failed to execute 'fetch' on 'WorkerGlobalScope': Illegal invocation`，且云端状态卡片在深色设置页下呈浅灰白底导致文字对比度极低。根因是 `RemoteApiStore` 以 `this.fetchImpl(...)` 调用原生 `fetch`，使 `this` 绑定到类实例而非 `WorkerGlobalScope`；同时 `.cloud-summary` 与 `.cloud-form input` 使用了浅色背景值。
+- 修复：
+  - `src/cloud-store.ts`：统一使用 `(input, init) => globalThis.fetch(input, init)` 包装并经局部变量调用，消除 MV3 Service Worker `Illegal invocation`。
+  - `src/settings.css`：将 `.cloud-summary` 与 `.cloud-form input` 改为深色背景（`#0b1118`）、深色边框（`#3a4c5d`）与高对比度文字（`#e1e8f0`）。
+- 从 `0.3.52` 递增至 `0.3.53`，同步 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json` 并重建 `dist`。
+- 验证：`npm run build`（`tsc --noEmit` 通过）与 Vitest 28 个文件、272 项全部通过。用户重载 `v0.3.53` 后点击「立即云端同步」及高亮同步至手机端的效果待现场核实。
+
+### 0.3.52 · 2026-11-30 · 解除本地目录扫描对云端登录与设置页首屏的阻塞
+
+- 原因：用户在 v0.3.51 打开设置页并点击「登录并开启云端同步」后，按钮长时间停留在「登录并同步中...」，且下方本地文件夹区域显示「尚未选择文件夹」及 `0/0/0/0`，而右侧侧栏已显示 `_WebCollection`。核查 `liserverlite` 日志确认扩展端未发出任何 `POST /api/auth/login` 请求；根因为设置页挂载时调用 `snapshot(refresh: true)` 占用 `serialFiles` 队列扫描 402 个本地文件，导致 `settings.tsx` 首屏迟迟收不到初始状态，同时共用 `serialFiles` 的 `cloud-login` 被排队阻塞。
+- 修复：
+  - `src/background.ts`：新增独立 `serialCloud` 队列，将 `cloud-login`、`cloud-logout`、`cloud-sync-now` 以及云端模式下的 `scheduleSync` / `retry-sync` 从 `serialFiles` 拆出，不再被慢速或卡住的本地目录 I/O 阻塞。
+  - `src/settings.tsx`：挂载时先立即请求无刷新的缓存 `snapshot` 渲染目录与统计，再异步触发 `snapshot(refresh: true)`。
+  - `src/cloud-store.ts`：`cloudLogin` 增加 20 秒 `AbortSignal.timeout` 超时保护，避免网络异常导致按钮无限等待。
+- 从 `0.3.51` 递增至 `0.3.52`，同步 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json` 并重建 `dist`。
+- 验证：`npm run build`（`tsc --noEmit` 通过）与 Vitest 28 个文件、272 项全部通过。用户浏览器重载 `v0.3.52` 后的现场登录与同步效果待核实。
+
+### 0.3.51 · 2026-11-30 · 云端双存储同步与独立手机网页版（阶段 3 & 4）
+
+- 原因：按《LocalMark 服务器存储迁移与网页版实施方案》推进阶段 3（Chrome 扩展双存储适配，脱离 Git 同步）与阶段 4（独立手机网页版只读阅读）。
+- 新增（阶段 3 扩展云端与混合同步）：
+  - `src/cloud-store.ts`：抽象 `PageStore` 接口与 `RemoteApiStore`（Bearer Token 鉴权、`chrome.storage.local` 持久化 `cloudAuth`，支持登录、登出、增量拉取、Pages CRUD、Taxonomy、Media 上传/下载及 409 错误解析）。
+  - `src/cloud-sync.ts`：`HybridCloudSync` 实现 IndexedDB 缓存 + `pendingOps` 离线写队列、「先传图、再存页」两阶段写入、按 `lastSyncSeq` 增量拉取（含墓碑删除与 `taxonomyRevision`）、409 冲突挂起与解决（整页选择 / 墓碑冲突重建或接受删除）、以及 `mergeTaxonomyById` 按稳定 ID 三方合并分类与标签。
+  - `src/background.ts` 与 `src/protocol.ts`：接入云端主存储模式（未登录时保持原本地目录同步不变）；支持无本地目录时直接缓存图片到 IndexedDB 并上传云端，读取图片依次查找本地目录 → IndexedDB 缓存 → 云端 Media API 拉取；新增 `cloud-status` / `cloud-login` / `cloud-logout` / `cloud-sync-now` 消息，并在 `retry-sync` 定时任务中自动重放离线队列与拉取增量。
+  - `src/CloudSettings.tsx`、`src/settings.tsx`、`src/settings.css`：设置页新增「云端同步（服务器主存储）」入口，支持输入服务器地址（默认 `https://localmark.humensmoc.com`）、邮箱和密码登录、查看同步游标与待推队列、一键立即同步、打开网页版与退出登录。
+- 新增（阶段 4 独立手机网页版）：
+  - `web/`（`index.html`、`src/api.ts`、`src/App.tsx`、`src/main.tsx`、`src/styles.css`）与 `scripts/build-web.mjs`：共享 `src/model.ts` 模型，构建产物输出至 `server/static/`，并由 `server/app/main.py` 挂载 `/assets` 静态资源同域托管在 `https://localmark.humensmoc.com`。
+  - 支持 HttpOnly Cookie 登录与刷新保持登录态、移动端响应式卡片列表、分类横向筛选条与可展开标签筛选、后端 FTS5 防抖搜索、分页加载、页面详情阅读（高亮颜色条、批注、视频标注时间戳、`<img src="/api/media/...">` 点击放大灯箱）。
+- 从 `0.3.50` 递增至 `0.3.51`，同步 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json` 并重建 `dist` 与 `server/static`。
+- 验证：`npm run build`（`tsc --noEmit` 通过）、`npm run build:web` 通过；Vitest 28 个文件、272 项全部通过（含新增 `tests/cloud-sync.test.ts` 6 项，覆盖先传图后存页、离线队列重试、409 冲突与解决、墓碑删除与脏数据冲突、分类按稳定 ID 合并）；已部署新版网页端至 `liserverlite` 并重启 `localmark-api.service`（`active`），公网 `https://localmark.humensmoc.com/` 与 `/assets/index-zgsXxDf2.js` 返回 `200`。
+- 未验证：真实 Chrome 加载 v0.3.51 后双端登录同步、断网补推、以及手机浏览器登录实测待用户现场核验；阶段 5（只读分享链接与快照）尚未开始。
+
+#### 会话补充
+
+- 2026-11-30 · `web-login-only-explanation`：向用户说明手机网页版仅提供登录入口、无公开注册是按实施方案的设计（`ALLOW_PUBLIC_REGISTER=false`，防陌生人传图占满服务器磁盘）；提示用户直接使用阶段 2 已建好并导入 402 页数据的账号 `814103100@qq.com` 登录，初始密码保存在 `liserverlite` 的 `/opt/apps/localmark-data/owner-initial-credentials.txt`，也可通过 CLI `reset-password` 修改。本轮无新增项目改动，无插件功能改动。
+- 2026-11-30 · `desktop-to-mobile-sync-usage-confirmation`：用户确认手机网页版已成功登录并可见文章；说明只需在电脑 Chrome 重载扩展至 `v0.3.51` 并在设置页「云端同步」登录同一账号，即可实现电脑端划词高亮/收藏/标图后自动同步到服务器并在手机网页端查看。本轮无新增项目改动，无插件功能改动。
+
+### 0.3.50 · 2026-11-27 · 收藏夹批量下载字幕与报告页
+
+- 原因：需要在 B站收藏夹页一键下载整个收藏夹所有视频的字幕，并产出报告说明哪些视频失效、哪些成功下载了字幕文件。
+- 新增（收藏夹页 UI，`src/fav-bulk.ts`，由 `content.tsx` 挂载 `mountFavBulk`）：在 `space.bilibili.com/<uid>/favlist?fid=...` 注入「批量下载字幕」浮动按钮与进度面板。点击后枚举收藏夹所有分页视频（`.items__item` → `a[href*="/video/BV"]`，并识别无 BV 链接或含“已失效”的卡片为失效），翻页通过点击 `.vui_pagenation--btn-side` 的“下一页”并等待首个卡片变化。
+- 新增（后台编排，`src/fav-bulk-run.ts`）：复用一个静音后台标签页顺序打开每个视频，沿用既有「只采集真实播放器响应、绝不独立调用签名字幕 API」机制，用 `readVideoTranscript` 取当前视频字幕。为此给 `readVideoTranscript` 增加第四参 `prefer: "" | "human"`：`human` 时优先选择 `lan` 非 `ai-` 的人工字幕，无则回退 AI 字幕；默认空值不改变既有单视频行为。字幕 Markdown 经 `DirectoryFiles.writeFile` 写入已授权本地文件夹 `字幕/<收藏夹名>/<标题>-<人工字幕|AI字幕>.md`，并写一份 `_字幕下载报告.md`。
+- 结果分类为 已下载 / 有视频但无字幕 / 已失效 / 失败超时；失败时再 `detectInvalidVideo` 探测页面是否为失效稿件以区分失效与超时。进度与结果经 `chrome.tabs.sendMessage` 回传收藏夹标签页，完成后内容脚本打开 HTML 报告页，页脚标明字幕保存目录。背景：`background.ts` 新增 `fav-bulk-start` 消息处理，校验发送方后即时应答并异步跑任务。
+- 从 0.3.49 递增至 0.3.50，同步 package、lock 顶层/根包、public/dist manifest 并重建 dist。验证：`npm run build`（`tsc --noEmit` 通过）与 Vitest 27 文件、266 项通过，既有测试未因本次改动失败。
+- 未验证（待用户现场测试后迭代）：本功能未在真实浏览器与真实收藏夹上跑过。关键风险——后台静音标签页能否稳定触发播放器对 `/x/player/wbi/v2` 及字幕文件的加载（不触发则会误判为超时/无字幕）、翻页等待与失效探测的稳健性、写入授权目录的实际结果与报告页弹窗是否被拦截，均需加载 v0.3.50 后在收藏夹页实测核实。本轮未新增针对本功能的自动化测试；用户网页实际版本未核实。
+
+#### 会话补充
+
+- 2026-11-30 · `cloud-storage-stage1-backend`：将外部文档《LocalMark 服务器存储迁移与网页版实施方案.md》纳入仓库 `doc/LocalMark 服务器存储迁移与网页版实施方案.md`，并按方案完成阶段 1（后端核心 API 与数据层）重构。移除旧标准库原型 `server/app.py`，在 `server/app/` 下建立 FastAPI 分层结构（`routes` / `services` / `repositories` / `cli` / `asgi`），使用 SQLite WAL + FTS5 建表（`users`、`sessions`、`user_sync_state`、`pages`、`pages_fts`、`taxonomies`、`media_files`、`shares`，并兼容旧原型库字段升级）；默认关闭公开注册（`ALLOW_PUBLIC_REGISTER=false` 返回 403），提供 `python -m app.cli create-user / reset-password / list-users`；实现 Bearer 优先 + `lm_session` HttpOnly Cookie 双鉴权、会话列表/吊销与登录速率限制（5 次/分钟）；实现 Pages CRUD、`If-Match` 强校验与 `rowcount == 1` 并发防覆盖、软删除 Tombstone 防复活、`/api/sync/changes` 增量游标（附带 `taxonomyRevision`）、`/api/taxonomy` 乐观锁同步、`/api/media/{pageId}/{imageId}` 幂等上传与鉴权下载（含魔数校验、大小限制、ETag/304）；同步更新 `server/Dockerfile`、`server/docker-compose.yml`、`server/README.md` 与 `.gitignore`。验证：`server/.venv/Scripts/pytest.exe -v` 4 个测试文件共 11 项全部通过（覆盖关闭公开注册、CLI 建号改密、双鉴权与会话隔离、登录限流、6 线程并发 409、软删除不复活、中英文 FTS5 检索与分页增量同步、Taxonomy 409、媒体读写鉴权与跨用户隔离）。本轮无插件功能改动，未递增插件版本（五处版本源仍一致为 0.3.50），未重建 `dist`；阶段 2（服务器部署、异地备份、存量迁移）及后续阶段待推进。
+- 2026-11-30 · `cloud-storage-stage2-deploy-and-migration`：推进阶段 2 服务器部署、备份与存量数据迁移。仓库内将 `server/pyproject.toml` 兼容下调至 Python >=3.10，新增 `server/scripts/backup.py`（SQLite 在线 `backup()` + `PRAGMA integrity_check` + 恢复校验 + 14 天轮转 + 可选 `LOCALMARK_BACKUP_RSYNC_DEST` 推送）、`server/scripts/migrate_local.py`（先传图再存页、幂等迁移、缺失原图 URL 兜底）及 `server/deploy/localmark-{api.service,backup.service,backup.timer}`。在 `liserverlite` 完成部署：代码与 venv 位于 `/opt/apps/localmark`，数据位于 `/opt/apps/localmark-data`，`localmark-api.service`（监听 `127.0.0.1:8000`）与 `localmark-backup.timer`（每日 03:30）已启用运行；通过 CLI 创建正式账号 `814103100@qq.com`（初始强密码保存在服务器 `/opt/apps/localmark-data/owner-initial-credentials.txt`，权限 0600）。从本地 `D:\Software\ObsidianSyncVault\快捷指令\_WebCollection` 迁移完成：402 页 JSON 全部导入无报错、`分类标签.json` 上传至 revision=1（31 分类、112 标签）、35 张引用图片中已上传 28 张（Windows 本地 27 张 + 原图 URL 兜底找回 1 张），剩余 7 张待另一台电脑（Mac）补传。验证：线上 `127.0.0.1:8000` 冒烟测试通过（公开注册 403、登录 200、402 页读取、FTS5 搜索“游戏设计”命中 55 页、分类标签与增量同步、PNG 图片下载与 ETag）；`localmark-backup.service` 首份在线备份（3.3 MB）及 `--verify-restore` 恢复演练通过。未完成待外部配置项：Cloudflare Zero Trust 面板添加 `localmark.humensmoc.com -> http://127.0.0.1:8000` 公网路由（当前 DNS 未解析）、`/opt/apps/localmark-data/backup.env` 配置 NAS rsync 目标及 SSH 免密、以及 Mac 端补传剩余 7 张图片。本轮无 Chrome 插件代码改动，未递增插件版本（仍为 0.3.50），未重建 `dist`。
+- 2026-11-30 · `cloudflared-add-route-guidance`：确认 Cloudflare `umami-tunnel` 面板中应点击下方 Routes 区域的 `+ Add route`（Published application）添加 `localmark.humensmoc.com -> HTTP 127.0.0.1:8000`，而非 `+ Add a replica`。本轮无新增项目改动，无插件功能改动。
+- 2026-11-30 · `cloud-storage-stage2-public-https-verified`：用户完成 Cloudflare Tunnel 公网路由配置（`localmark.humensmoc.com` CNAME 至 `umami-tunnel`，指向 `http://127.0.0.1:8000`）。公网 HTTPS 实测通过：Windows 本机 `GET https://localmark.humensmoc.com/api/health` 返回 `{"ok":true,"service":"localmark-api"}`；公网 HTTPS 下公开注册返回 `403`、Web 登录正常下发 `lm_session` HttpOnly Secure Cookie 并凭 Cookie 读取 `/api/me`（`814103100@qq.com`）、`/api/pages`（`total=402`）、`/api/taxonomy`（`revision=1`）及 `/api/media/02622c246a624943/13778684-f074-45e6-a4d3-a6f884091c0b.png`（162,975 字节 PNG），并正常登出。阶段 2 核心线上服务与存量迁移已就绪，剩余两项可选收尾为 NAS rsync 目标配置与 Mac 端补传 7 张图片。本轮无新增代码改动，无插件功能改动。
+- 2026-11-30 · `nas-rsync-backup-explanation`：向用户解释 NAS 异地 `rsync` 备份的含义、与当前服务器本机备份的区别，以及“服务器推”与“NAS 主动拉（无需暴露 NAS 公网）”两种配置方式。本轮无新增项目改动，无插件功能改动。
+
 ### 0.3.49 · 2026-10-19 · 字幕搜索计数与逐项跳转
 
 - 原因：视频字幕搜索只过滤出包含关键词的字幕，无法知道词语出现总次数，也无法按顺序查看上一个或下一个命中位置。
 - 修复：在完整字幕原位置突出显示每处匹配，页脚显示当前项/总数；同一条字幕内的多处匹配分别计数。上一个、下一个按钮以及 Shift+Enter、Enter 在命中间循环跳转并滚动到对应位置；无结果显示 0/0 并禁用跳转。搜索期间停止自动跟随，搜索跳转不改变视频播放时间；窄屏页脚可换行。
 - 从 0.3.48 递增至 0.3.49，同步 package、lock 顶层/根包、public/dist manifest 并重建 dist。验证：Vitest 27 个文件、266 项通过；独立隔离 Chromium 字幕搜索专项通过，覆盖同一字幕多处匹配、前后/循环跳转、无结果、完整字幕保留、播放时间不变及 320px 无横向溢出，并目视检查宽屏/窄屏截图；`npm run build` 与 `git diff --check` 通过。
 - 旧 `video-transcript-browser.mjs` 与 `video-annotations-browser.mjs` 在搜索断言之外仍引用此前已移除的“字幕语言”控件，分别于对应旧断言处超时，整套脚本未通过；本轮新增的独立搜索专项通过。用户截图中网页脚本显示 v0.3.48，用户实际页面是否已重载 v0.3.49 尚未核实。
+
+#### 会话补充
+
+- 2026-10-28 · `version-mechanism-and-skill-question`：只读核对版本链路：`scripts/build.mjs` 检查 package、lock 顶层/根包与 public manifest 一致，并将版本常量写入侧栏和网页脚本；侧栏比较两者版本，视频字幕另与后台 manifest 版本比较。当前本地版本源、dist manifest 及构建脚本均为 0.3.49；未核实用户当前网页版本。讨论可将版本同步、构建、验证与交付核对流程封装为 skill，尚未创建。无插件功能改动，不升版、不构建、不运行产品测试。
+- 2026-10-29 · `version-skill-scope-question`：明确拟议的 LocalMark 项目专用 Skill 适用于插件功能或修复交付、明确升版及版本一致性核对；其职责为执行现有升版、构建、验证和交付核对流程，不替代 AGENTS.md 每轮演进记录和会话日志规则，也不适用于纯讨论时自动升版。Skill 尚未创建；本轮无插件功能改动，不升版、不构建、不运行产品测试。当前核对五处版本一致为 0.3.49，用户网页实际版本未核实。
+- 2026-11-27 · `fav-bulk-subtitle-feature-scoping`：为「收藏夹页面批量下载字幕 + 报告页」需求做只读探查与方案设计。关键结论：现有字幕读取严格只采集真实视频页自身发出的 `/x/player/wbi/v2` 响应与字幕文件（`video-native.ts` 观察、`video-transcript.ts` 读取，并显式禁止独立调用未签名 `/x/player/v2`），因此批量方案必须逐个打开视频页、等播放器响应到位后再下载，与用户设想的「逐个开网页等字幕加载」一致；由扩展自身开标签页，不经 opencli/CDP，不会出现「正在调试此浏览器」提示条。现无收藏夹页面处理代码，属净新增。已向用户提出产出形式、字幕轨选择等决策，待确认后再实现。本轮只读，无插件功能改动，不升版、不构建、不运行产品测试；当前五处版本一致为 0.3.49，用户网页实际版本未核实。
 
 ### 0.3.48 · 2026-10-15 · 网页划词批注按页保存
 

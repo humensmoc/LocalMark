@@ -5,9 +5,10 @@ services:
       dockerfile: server/Dockerfile
     restart: unless-stopped
     environment:
-      LOCALMARK_HOST: 0.0.0.0
-      LOCALMARK_PORT: 8000
       LOCALMARK_DB_PATH: /data/localmark.sqlite3
+      LOCALMARK_MEDIA_DIR: /data/media
+      ALLOW_PUBLIC_REGISTER: "false"
+      LOCALMARK_COOKIE_SECURE: "true"
     volumes:
       - localmark-data:/data
     ports:
