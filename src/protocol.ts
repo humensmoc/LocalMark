@@ -1,4 +1,4 @@
-import type { MarkAnchor, Color, Entry, Library, PageTool, VideoCueRef, VideoMark } from "./model";
+import type { ArticleSnapshot, MarkAnchor, Color, Entry, Library, PageTool, VideoCueRef, VideoMark } from "./model";
 import type { CaptureRect } from "./video-capture";
 import type { BulkAction, TaxonomyAction } from "./taxonomy";
 export type Mutation = {
@@ -57,6 +57,13 @@ export type Request =
       expectedComment: string;
     }
   | {
+      type: "page-article";
+      url: string;
+      title: string;
+      favicon: string;
+      article: ArticleSnapshot;
+    }
+  | {
       type: "page-tag";
       url: string;
       title: string;
@@ -71,6 +78,7 @@ export type Request =
   | { type: "highlight-palette"; colors: Color[] }
   | { type: "show-page-tools"; enabled: boolean; tool?: PageTool }
   | { type: "auto-generate-markdown"; enabled: boolean }
+  | { type: "cloud-mirror-local"; enabled: boolean }
   | {
       type: "save";
       url: string;
@@ -95,7 +103,12 @@ export type Request =
   | { type: "cloud-status" }
   | { type: "cloud-login"; serverUrl: string; email: string; password: string }
   | { type: "cloud-logout" }
-  | { type: "cloud-sync-now" };
+  | { type: "cloud-sync-now" }
+  | { type: "cloud-sync-to-local" }
+  | { type: "share-open"; origin: string; token: string }
+  | { type: "share-get-active"; url: string }
+  | { type: "share-dismiss" }
+  | { type: "share-import" };
 export async function request(message: Request): Promise<Library> {
   const response = await chrome.runtime.sendMessage(message);
   if (!response?.ok)

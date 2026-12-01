@@ -1,4 +1,5 @@
 import * as db from "./db";
+import { safeQueryPermission } from "./safe-handle";
 import { listMetadataFiles, metadataFileId } from "./metadata-names";
 
 export type MetadataLocation = {
@@ -11,7 +12,7 @@ export async function locateMetadata(pageId: string): Promise<MetadataLocation> 
   if (!/^[a-f0-9]{16}$/.test(pageId)) throw Error("无法识别当前文章的元数据文件。");
   const root = await db.get<FileSystemDirectoryHandle>("root");
   if (!root) throw Error("请先在底部设置中连接本地文件夹。");
-  if ((await root.queryPermission({ mode: "read" })) !== "granted")
+  if ((await safeQueryPermission(root, "read")) !== "granted")
     throw Error("文件夹权限已失效，请在底部设置中重新授权。");
   try {
     const matches = (await listMetadataFiles(root)).filter(file => metadataFileId(file.name) === pageId);

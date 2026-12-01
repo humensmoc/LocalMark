@@ -1,6 +1,50 @@
 import { build } from "vite";
-import { resolve } from "node:path";
-import { readFile, writeFile } from "node:fs/promises";
+import { resolve, join } from "node:path";
+import { readdir, readFile, writeFile } from "node:fs/promises";
+
+/**
+ * Chromium's extension script loader uses strict base::IsStringUTF8(), which
+ * rejects Unicode noncharacters (U+FDD0..U+FDEF and any code point ending in
+ * FFFE/FFFF) when emitted as literal UTF-8 bytes by esbuild minification.
+ * Escape those code points back to \uXXXX / \u{XXXXX} across all built JS files.
+ */
+function escapeChromiumDisallowedCodePoints(source) {
+  let changed = false;
+  let out = "";
+  for (const ch of source) {
+    const cp = ch.codePointAt(0);
+    const disallowed =
+      (cp >= 0xd800 && cp <= 0xdfff) ||
+      (cp >= 0xfdd0 && cp <= 0xfdef) ||
+      (cp & 0xfffe) === 0xfffe;
+    if (!disallowed) {
+      out += ch;
+      continue;
+    }
+    changed = true;
+    if (cp <= 0xffff) {
+      out += `\\u${cp.toString(16).padStart(4, "0")}`;
+    } else {
+      const hi = Math.floor((cp - 0x10000) / 0x400) + 0xd800;
+      const lo = ((cp - 0x10000) % 0x400) + 0xdc00;
+      out += `\\u${hi.toString(16).padStart(4, "0")}\\u${lo.toString(16).padStart(4, "0")}`;
+    }
+  }
+  return { out, changed };
+}
+
+async function sanitizeDistJs(dir) {
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      await sanitizeDistJs(full);
+    } else if (entry.isFile() && entry.name.endsWith(".js")) {
+      const raw = await readFile(full, "utf8");
+      const { out, changed } = escapeChromiumDisallowedCodePoints(raw);
+      if (changed) await writeFile(full, out, "utf8");
+    }
+  }
+}
 const { version } = JSON.parse(await readFile("package.json", "utf8"));
 const manifest = JSON.parse(await readFile("public/manifest.json", "utf8"));
 const lock = JSON.parse(await readFile("package-lock.json", "utf8"));
@@ -88,3 +132,4 @@ await build({
     },
   },
 });
+await sanitizeDistJs(resolve("dist"));

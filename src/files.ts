@@ -1,4 +1,10 @@
 import { listMetadataFiles, metadataFileId, metadataFilePath } from "./metadata-names";
+export {
+  safeIsSameEntry,
+  safeQueryPermission,
+  safeRequestPermission,
+  type SafePermissionState,
+} from "./safe-handle";
 
 export interface Files {
   // JSON paths in the sync engine use stable IDs; the disk adapter resolves titles.
@@ -159,6 +165,10 @@ export class DirectoryFiles implements Files {
       const id = metadataFileId(name);
       return id ? `${id}.json` : path;
     }))];
+  }
+  async listMetadataPathsById(): Promise<Map<string, string[]>> {
+    await this.indexJson();
+    return new Map(this.jsonNames ?? []);
   }
   async removeFile(path: string) {
     const { dir, name } = await this.parent(path);

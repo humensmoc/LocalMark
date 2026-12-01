@@ -8,6 +8,7 @@ import {
   type UserInfo,
 } from "./api";
 import { SharePublicView } from "./SharePublicView";
+import { ArticleMarkdown } from "./ArticleMarkdown";
 
 function formatHost(url: string): string {
   try {
@@ -37,7 +38,30 @@ function mediaUrl(imagePath?: string): string | null {
   return `/api/${imagePath}`;
 }
 
+type WebTheme = "light" | "dark";
+
+function detectInitialTheme(): WebTheme {
+  try {
+    const saved = window.localStorage.getItem("localmark-web-theme");
+    if (saved === "light" || saved === "dark") return saved;
+  } catch {}
+  if (typeof window !== "undefined" && window.matchMedia?.("(prefers-color-scheme: dark)").matches) {
+    return "dark";
+  }
+  return "light";
+}
+
 export function App() {
+  const [theme, setTheme] = useState<WebTheme>(detectInitialTheme);
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    try {
+      window.localStorage.setItem("localmark-web-theme", theme);
+    } catch {}
+  }, [theme]);
+  const toggleTheme = () => setTheme((t) => (t === "dark" ? "light" : "dark"));
+  const themeLabel = theme === "dark" ? "浅色" : "深色";
+
   const publicShareMatch = /^\/share\/([^/]+)$/.exec(window.location.pathname);
   if (publicShareMatch) {
     return <SharePublicView token={decodeURIComponent(publicShareMatch[1])} />;
@@ -66,6 +90,8 @@ export function App() {
   const [detail, setDetail] = useState<Page | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [detailError, setDetailError] = useState("");
+  const [readerTab, setReaderTab] = useState<"excerpts" | "article">("article");
+  const [copiedArticleNotice, setCopiedArticleNotice] = useState("");
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
 
   // Share creation state
@@ -143,6 +169,8 @@ export function App() {
       .then((res) => {
         if (active) {
           setDetail(res.data);
+          setReaderTab(res.data.article ? "article" : "excerpts");
+          setCopiedArticleNotice("");
           setShareMode(false);
           setCreatedShare(null);
           setShareError("");
@@ -333,9 +361,14 @@ export function App() {
             返回列表
           </button>
           <span className="topbar-title">我的分享</span>
-          <button className="btn ghost" onClick={() => void handleLogout()}>
-            退出
-          </button>
+          <div className="topbar-actions">
+            <button className="btn ghost" onClick={toggleTheme}>
+              {themeLabel}
+            </button>
+            <button className="btn ghost" onClick={() => void handleLogout()}>
+              退出
+            </button>
+          </div>
         </header>
         <main className="content">
           {loadingShares && <p className="muted">加载中...</p>}
@@ -396,6 +429,9 @@ export function App() {
                 {shareMode ? "取消分享" : "分享"}
               </button>
             )}
+            <button className="btn ghost" onClick={toggleTheme}>
+              {themeLabel}
+            </button>
             <button className="btn ghost" onClick={() => void handleLogout()}>
               退出
             </button>
@@ -406,6 +442,7 @@ export function App() {
           {loadingDetail && <p className="muted">加载中...</p>}
           {detailError && <p className="error">{detailError}</p>}
           {detail && (
+            <div className={`reader-layout ${!shareMode && readerTab === "article" && (detail.annotations.length > 0 || (detail.videoMarks?.length ?? 0) > 0) ? "has-aside" : ""}`}>
             <article className="reader">
               <h1 className="reader-title">{detail.title}</h1>
               <div className="reader-meta">
@@ -497,94 +534,202 @@ export function App() {
                 </section>
               )}
 
-              {detail.comment && (
-                <section className="comment-box">
-                  <h2>网页评论</h2>
-                  <p className="prewrap">{detail.comment}</p>
-                </section>
+              {!shareMode && (
+                <div className="reader-tabs" role="tablist" aria-label="阅读模式切换">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={readerTab === "article"}
+                    className={`reader-tab ${readerTab === "article" ? "active" : ""}`}
+                    onClick={() => setReaderTab("article")}
+                  >
+                    {detail.article ? "全文" : "全文（未保存）"}
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={readerTab === "excerpts"}
+                    className={`reader-tab ${readerTab === "excerpts" ? "active" : ""}`}
+                    onClick={() => setReaderTab("excerpts")}
+                  >
+                    摘录（{detail.annotations.length + (detail.videoMarks?.length ?? 0)}）
+                  </button>
+                </div>
               )}
 
-              <section className="marks-section">
-                <h2>高亮与批注（{detail.annotations.length}）</h2>
-                {detail.annotations.length === 0 && <p className="muted">暂无文字或图片批注。</p>}
-                {detail.annotations.map((m) => {
-                  const info = colorInfo(m.color);
-                  const img = mediaUrl(m.imagePath);
-                  return (
-                    <div
-                      className="mark-card"
-                      key={m.id}
-                      style={{ borderLeftColor: info.hex }}
-                    >
-                      {shareMode && (
-                        <label className="mark-select-label">
-                          <input
-                            type="checkbox"
-                            checked={pickedAnnIds.has(m.id)}
-                            onChange={() => toggleSet(setPickedAnnIds, m.id)}
-                          />
-                          包含此高亮
-                        </label>
-                      )}
-                      {img && (
-                        <img
-                          className="mark-img"
-                          src={img}
-                          alt={m.text}
-                          loading="lazy"
-                          onClick={() => setLightboxSrc(img)}
-                        />
-                      )}
-                      <blockquote className="mark-quote prewrap">{m.text}</blockquote>
-                      {m.note && <p className="mark-note prewrap">{m.note}</p>}
-                    </div>
-                  );
-                })}
-              </section>
+              {(shareMode || readerTab === "excerpts") ? (
+                <>
+                  {detail.comment && (
+                    <section className="comment-box">
+                      <h2>网页评论</h2>
+                      <p className="prewrap">{detail.comment}</p>
+                    </section>
+                  )}
 
-              {(detail.videoMarks?.length ?? 0) > 0 && (
-                <section className="marks-section">
-                  <h2>视频标注（{detail.videoMarks!.length}）</h2>
-                  {detail.videoMarks!.map((vm) => {
-                    const info = colorInfo(vm.color);
-                    const img = mediaUrl(vm.imagePath);
-                    return (
-                      <div
-                        className="mark-card"
-                        key={vm.id}
-                        style={{ borderLeftColor: info.hex }}
-                      >
-                        {shareMode && (
-                          <label className="mark-select-label">
-                            <input
-                              type="checkbox"
-                              checked={pickedVmIds.has(vm.id)}
-                              onChange={() => toggleSet(setPickedVmIds, vm.id)}
+                  <section className="marks-section">
+                    <h2>高亮与批注（{detail.annotations.length}）</h2>
+                    {detail.annotations.length === 0 && <p className="muted">暂无文字或图片批注。</p>}
+                    {detail.annotations.map((m) => {
+                      const info = colorInfo(m.color);
+                      const img = mediaUrl(m.imagePath);
+                      return (
+                        <div
+                          className="mark-card"
+                          key={m.id}
+                          style={{ borderLeftColor: info.hex }}
+                        >
+                          {shareMode && (
+                            <label className="mark-select-label">
+                              <input
+                                type="checkbox"
+                                checked={pickedAnnIds.has(m.id)}
+                                onChange={() => toggleSet(setPickedAnnIds, m.id)}
+                              />
+                              包含此高亮
+                            </label>
+                          )}
+                          {img && (
+                            <img
+                              className="mark-img"
+                              src={img}
+                              alt={m.text}
+                              loading="lazy"
+                              onClick={() => setLightboxSrc(img)}
                             />
-                            包含此视频标注
-                          </label>
-                        )}
+                          )}
+                          <blockquote className="mark-quote prewrap">{m.text}</blockquote>
+                          {m.note && <p className="mark-note prewrap">{m.note}</p>}
+                        </div>
+                      );
+                    })}
+                  </section>
+
+                  {(detail.videoMarks?.length ?? 0) > 0 && (
+                    <section className="marks-section">
+                      <h2>视频标注（{detail.videoMarks!.length}）</h2>
+                      {detail.videoMarks!.map((vm) => {
+                        const info = colorInfo(vm.color);
+                        const img = mediaUrl(vm.imagePath);
+                        return (
+                          <div
+                            className="mark-card"
+                            key={vm.id}
+                            style={{ borderLeftColor: info.hex }}
+                          >
+                            {shareMode && (
+                              <label className="mark-select-label">
+                                <input
+                                  type="checkbox"
+                                  checked={pickedVmIds.has(vm.id)}
+                                  onChange={() => toggleSet(setPickedVmIds, vm.id)}
+                                />
+                                包含此视频标注
+                              </label>
+                            )}
+                            <div className="video-meta">
+                              <span className="pill">{formatTime(vm.time)}</span>
+                              <span className="muted">{vm.kind}</span>
+                            </div>
+                            {img && (
+                              <img
+                                className="mark-img"
+                                src={img}
+                                alt="视频截图"
+                                loading="lazy"
+                                onClick={() => setLightboxSrc(img)}
+                              />
+                            )}
+                            {vm.text && <blockquote className="mark-quote prewrap">{vm.text}</blockquote>}
+                            {vm.note && <p className="mark-note prewrap">{vm.note}</p>}
+                          </div>
+                        );
+                      })}
+                    </section>
+                  )}
+                </>
+              ) : detail.article ? (
+                <section className="article-section">
+                  <div className="article-meta-bar">
+                    <div className="article-meta-info">
+                      {detail.article.author && <span>作者：{detail.article.author}</span>}
+                      {detail.article.published && <span>发布：{detail.article.published}</span>}
+                      <span>保存于 {formatDate(detail.article.savedAt)}</span>
+                      {typeof detail.article.wordCount === "number" && detail.article.wordCount > 0 && (
+                        <span>约 {detail.article.wordCount} 字</span>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      className="btn ghost"
+                      onClick={() => {
+                        const md = `# ${detail.title}\n\n来源：${detail.url}\n\n${detail.article!.markdown}\n`;
+                        void navigator.clipboard
+                          .writeText(md)
+                          .then(() => {
+                            setCopiedArticleNotice("已复制 Markdown");
+                            setTimeout(() => setCopiedArticleNotice(""), 2500);
+                          })
+                          .catch(() => setCopiedArticleNotice("复制失败"));
+                      }}
+                    >
+                      {copiedArticleNotice || "复制 Markdown"}
+                    </button>
+                  </div>
+                  {detail.comment && (
+                    <section className="comment-box">
+                      <h2>网页评论</h2>
+                      <p className="prewrap">{detail.comment}</p>
+                    </section>
+                  )}
+                  <ArticleMarkdown
+                    markdown={detail.article.markdown}
+                    onImageClick={(src) => setLightboxSrc(src)}
+                  />
+                </section>
+              ) : (
+                <section className="article-empty">
+                  <p>此网页尚未保存全文快照。</p>
+                  <p className="muted small">
+                    在电脑浏览器打开原网页后，点击插件侧边栏的「保存全文」按钮，即可将正文与当前高亮、批注同步到此处离线阅读。
+                  </p>
+                </section>
+              )}
+            </article>
+            {!shareMode && readerTab === "article" && (detail.annotations.length > 0 || (detail.videoMarks?.length ?? 0) > 0) && (
+              <aside className="reader-aside" aria-label="摘录速览">
+                <div className="reader-aside-head">
+                  <h2>摘录速览（{detail.annotations.length + (detail.videoMarks?.length ?? 0)}）</h2>
+                  <button type="button" className="link-btn" onClick={() => setReaderTab("excerpts")}>
+                    全部摘录
+                  </button>
+                </div>
+                <div className="reader-aside-list">
+                  {detail.annotations.map((m) => {
+                    const info = colorInfo(m.color);
+                    return (
+                      <div className="mark-card compact-card" key={m.id} style={{ borderLeftColor: info.hex }}>
+                        <blockquote className="mark-quote prewrap">{m.text}</blockquote>
+                        {m.note && <p className="mark-note prewrap">{m.note}</p>}
+                      </div>
+                    );
+                  })}
+                  {(detail.videoMarks ?? []).map((vm) => {
+                    const info = colorInfo(vm.color);
+                    return (
+                      <div className="mark-card compact-card" key={vm.id} style={{ borderLeftColor: info.hex }}>
                         <div className="video-meta">
                           <span className="pill">{formatTime(vm.time)}</span>
                           <span className="muted">{vm.kind}</span>
                         </div>
-                        {img && (
-                          <img
-                            className="mark-img"
-                            src={img}
-                            alt="视频截图"
-                            loading="lazy"
-                            onClick={() => setLightboxSrc(img)}
-                          />
-                        )}
                         {vm.text && <blockquote className="mark-quote prewrap">{vm.text}</blockquote>}
                         {vm.note && <p className="mark-note prewrap">{vm.note}</p>}
                       </div>
                     );
                   })}
-                </section>
-              )}
-            </article>
+                </div>
+              </aside>
+            )}
+            </div>
           )}
         </main>
 
@@ -605,6 +750,9 @@ export function App() {
           <span className="muted small">{user.displayName || user.email}</span>
         </div>
         <div className="topbar-actions">
+          <button className="btn ghost" onClick={toggleTheme}>
+            {themeLabel}
+          </button>
           <button className="btn ghost" onClick={() => void openMyShares()}>
             我的分享
           </button>

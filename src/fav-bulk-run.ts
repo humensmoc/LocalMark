@@ -8,6 +8,7 @@
 // back to the favorites tab.
 import * as db from "./db";
 import { DirectoryFiles } from "./files";
+import { safeQueryPermission } from "./safe-handle";
 import { folderName } from "./model";
 import { readVideoTranscript, type Transcript } from "./video-transcript";
 import { transcriptMarkdown } from "./transcript-download";
@@ -105,7 +106,7 @@ export async function runFavBulk(start: FavBulkStart, favTabId: number): Promise
     void send({ type: "fav-bulk-done", error: "尚未连接本地文件夹：请先在 LocalMark 设置中连接并授权一个文件夹。" });
     return;
   }
-  if ((await root.queryPermission({ mode: "readwrite" })) !== "granted") {
+  if ((await safeQueryPermission(root, "readwrite")) !== "granted") {
     void send({ type: "fav-bulk-done", error: "本地文件夹授权已失效：请在 LocalMark 设置中重新授权。" });
     return;
   }

@@ -841,3 +841,113 @@ small {
 }
 
 .panel .scroll > .webpage-card, .tag-results > .webpage-card { margin-bottom: 10px; }
+
+.share-banner {
+  position: fixed;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  pointer-events: auto;
+  z-index: 2147483647;
+  width: min(860px, calc(100vw - 24px));
+  background: rgba(11, 17, 24, 0.95);
+  border: 1px solid #3c6e63;
+  border-radius: 12px;
+  box-shadow: 0 10px 32px rgba(0, 0, 0, 0.45);
+  padding: 10px 14px;
+  color: #e2e8f0;
+  backdrop-filter: blur(8px);
+}
+.share-banner-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+.share-banner-title {
+  font-size: 13px;
+  color: #e2e8f0;
+}
+.share-banner-title strong {
+  color: #93dcca;
+  font-weight: 600;
+}
+.share-banner-meta {
+  font-size: 12px;
+  color: #9fb0c4;
+}
+.share-banner-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-left: auto;
+}
+.share-banner-actions button {
+  padding: 5px 10px;
+  font-size: 12px;
+  border-radius: 7px;
+  border: 1px solid #43516a;
+  background: #141e29;
+  color: #dce6f2;
+  cursor: pointer;
+}
+.share-banner-actions button:hover:not(:disabled) {
+  background: #1d2c3b;
+}
+.share-banner-actions button.primary {
+  background: #2b7a68;
+  border-color: #45c8a6;
+  color: #ffffff;
+  font-weight: 600;
+}
+.share-banner-actions button.primary:hover:not(:disabled) {
+  background: #33917b;
+}
+.share-banner-details {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid #2b3a4b;
+  max-height: 220px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.share-banner-comment {
+  font-size: 12px;
+  color: #d6e2ef;
+  white-space: pre-wrap;
+}
+.share-banner-videos {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.share-video-item {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  text-align: left;
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid #324355;
+  background: #121b26;
+  color: #dce6f2;
+  font-size: 12px;
+  cursor: pointer;
+}
+.share-video-item:hover {
+  border-color: #45c8a6;
+  background: #172734;
+}
+.share-video-time {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  color: #93dcca;
+  font-weight: 600;
+}
+.share-video-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

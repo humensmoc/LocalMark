@@ -51,6 +51,14 @@ def test_share_snapshot_privacy_media_allowlist_and_revocation(app, users):
                 "text": "公开分享的高亮内容",
                 "note": "公开批注",
                 "color": "yellow",
+                "anchor": {
+                    "kind": "text",
+                    "exact": "公开分享的高亮内容",
+                    "prefix": "前文",
+                    "suffix": "后文",
+                    "start": 10,
+                    "end": 19,
+                },
                 "imagePath": f"media/{page_id}/{img_selected}",
             },
             {
@@ -60,6 +68,20 @@ def test_share_snapshot_privacy_media_allowlist_and_revocation(app, users):
                 "color": "pink",
                 "imagePath": f"media/{page_id}/{img_unselected}",
             },
+        ],
+        "videoMarks": [
+            {
+                "id": "vm-1",
+                "kind": "subtitle",
+                "videoKey": "bilibili:BV1test",
+                "time": 42.5,
+                "trackId": "zh-CN",
+                "from": {"index": 3, "start": 42.5, "end": 45.0, "text": "关键台词"},
+                "to": {"index": 3, "start": 42.5, "end": 45.0, "text": "关键台词"},
+                "text": "关键台词",
+                "note": "这里节奏很好",
+                "color": "green",
+            }
         ],
     }
     assert alice_client.post(
@@ -94,7 +116,13 @@ def test_share_snapshot_privacy_media_allowlist_and_revocation(app, users):
     assert pub["title"] == "游戏设计分享测试"
     assert len(pub["annotations"]) == 1
     assert pub["annotations"][0]["text"] == "公开分享的高亮内容"
+    assert pub["annotations"][0]["anchor"]["exact"] == "公开分享的高亮内容"
+    assert pub["annotations"][0]["anchor"]["start"] == 10
     assert pub["annotations"][0]["imageUrl"] == f"/api/shares/{token}/media/{img_selected}"
+    assert len(pub["videoMarks"]) == 1
+    assert pub["videoMarks"][0]["videoKey"] == "bilibili:BV1test"
+    assert pub["videoMarks"][0]["trackId"] == "zh-CN"
+    assert pub["videoMarks"][0]["from"]["start"] == 42.5
     # Privacy stripping assertions
     assert "alice@example.com" not in raw_text
     assert "未选中的私密高亮" not in raw_text

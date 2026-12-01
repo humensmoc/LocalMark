@@ -38,6 +38,7 @@ export function SharePublicView({ token }: { token: string }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
+  const shareMode = new URLSearchParams(window.location.search).get("mode") === "web" ? "web" : "auto";
 
   useEffect(() => {
     let active = true;
@@ -71,7 +72,11 @@ export function SharePublicView({ token }: { token: string }) {
   }
 
   return (
-    <div className="shell detail-view">
+    <div
+      className="shell detail-view"
+      data-localmark-share-token={token}
+      data-localmark-share-mode={shareMode}
+    >
       <header className="topbar">
         <div className="brand-inline">
           <strong>LocalMark 分享</strong>

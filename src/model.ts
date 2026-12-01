@@ -104,6 +104,16 @@ export const VideoMarkSchema = z.object({
 });
 export type VideoMark = z.infer<typeof VideoMarkSchema>;
 export type VideoCueRef = z.infer<typeof VideoCueRefSchema>;
+export const ArticleSnapshotSchema = z.object({
+  markdown: z.string().min(1).max(2_000_000),
+  savedAt: timestamp,
+  author: z.string().max(500).optional(),
+  published: z.string().max(200).optional(),
+  site: z.string().max(500).optional(),
+  wordCount: z.number().int().nonnegative().optional(),
+  annotationCount: z.number().int().nonnegative().optional(),
+});
+export type ArticleSnapshot = z.infer<typeof ArticleSnapshotSchema>;
 export const PageSchema = z
   .object({
     schemaVersion: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(5)]),
@@ -150,6 +160,7 @@ export const PageSchema = z
           !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])\./i.test(s),
       )
       .optional(),
+    article: ArticleSnapshotSchema.optional(),
   })
   .refine(p => p.schemaVersion === 1 || (!!p.categoryId && Array.isArray(p.tagIds) && new Set(p.tagIds).size === p.tagIds.length), "网页必须包含有效的分类 ID 和不重复的标签 ID")
   .refine(p => p.schemaVersion >= 3 || p.annotations.every(m => m.anchor.kind !== "element"), "元素标注需要 v3 元数据，请升级插件")
@@ -190,6 +201,7 @@ export type Library = {
   showPageTools?: boolean;
   pageTools?: Partial<Record<PageTool, boolean>>;
   autoGenerateMarkdown?: boolean;
+  cloudMirrorLocal?: boolean;
   taxonomy?: Taxonomy;
   taxonomyBase?: string | null;
   taxonomyDirty?: boolean;
@@ -213,6 +225,7 @@ export type Taxonomy = { version: 1; revision: string; categories: Taxon[]; tags
 export const emptyLibrary = (): Library => ({
   showPageTools: true,
   autoGenerateMarkdown: false,
+  cloudMirrorLocal: false,
   entries: {},
   lastColor: "yellow",
   status: "尚未连接本地文件夹；标注暂存于浏览器",

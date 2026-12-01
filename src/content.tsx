@@ -15,6 +15,7 @@ import {
   type Page,
 } from "./model";
 import { captureSelection, HOST, Painter } from "./anchors";
+import { captureArticleSnapshot } from "./article-capture";
 import { captureElement, locateElement } from "./element-anchors";
 import { ElementOverlays, ElementPicker, ElementPickButton, AnnotationVisibilityButton, SidePanelButton } from "./ElementUI";
 import { request, requestPageSave } from "./protocol";
@@ -25,6 +26,11 @@ import { type PageInfo, type PageAction } from "./page-bridge";
 import { useSidePanelToggle } from "./useSidePanelToggle";
 import { mountVideoTranscript } from "./VideoTranscript";
 import { mountFavBulk } from "./fav-bulk";
+import {
+  buildSharedMarks,
+  type ShareImportSummary,
+  type SharedOverlay,
+} from "./shared-view";
 // Embed this content script's build version, even if the extension is later reloaded.
 declare const __LOCALMARK_VERSION__: string;
 type Draft = {
@@ -71,20 +77,28 @@ function App() {
     [toast, setToast] = useState(""),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false),
-    [geometry, setGeometry] = useState(0);
+    [geometry, setGeometry] = useState(0),
+    [sharedOverlay, setSharedOverlay] = useState<SharedOverlay | null>(null),
+    [sharedBusy, setSharedBusy] = useState(false),
+    [sharedExpanded, setSharedExpanded] = useState(false);
   const current = Object.values(lib.entries).find(
     (e) => e.page.url === url,
   )?.page;
+  const sharedMarks = useMemo(
+    () => (sharedOverlay ? buildSharedMarks(sharedOverlay) : []),
+    [sharedOverlay],
+  );
+  const activeAnnotations = sharedOverlay ? sharedMarks : (current?.annotations ?? []);
   // Notes and sync status do not change painted geometry. Snapshots deserialize
   // fresh objects, so object identity would unnecessarily restore every mark.
-  const paintKey = useMemo(() => JSON.stringify(current?.annotations.map(
+  const paintKey = useMemo(() => JSON.stringify(activeAnnotations.map(
     ({ id, anchor, text, color }) => [id, anchor, text, color],
-  )), [current]);
-  const commentKey = useMemo(() => JSON.stringify(current?.annotations.map(
+  )), [activeAnnotations]);
+  const commentKey = useMemo(() => JSON.stringify(activeAnnotations.map(
     ({ id, note }) => [id, !!note.trim()],
-  )), [current]);
-  const snapshot = useRef({ lib, current, draft, rebind, url, picking, marksVisible });
-  snapshot.current = { lib, current, draft, rebind, url, picking, marksVisible };
+  )), [activeAnnotations]);
+  const snapshot = useRef({ lib, current, activeAnnotations, sharedOverlay, draft, rebind, url, picking, marksVisible });
+  snapshot.current = { lib, current, activeAnnotations, sharedOverlay, draft, rebind, url, picking, marksVisible };
   const refreshGeneration = useRef(0),
     elementButtonRef = useRef<HTMLButtonElement>(null),
     hoverPoint = useRef({ x: 0, y: 0 }),
@@ -120,12 +134,52 @@ function App() {
   async function load(refresh = false) {
     const g = ++refreshGeneration.current;
     try {
-      const next = await request({ type: "page-snapshot", url: location.href, refresh });
-      if (g === refreshGeneration.current) { setLib(next); setLibraryReady(true); }
+      const [next, shareResp] = await Promise.all([
+        request({ type: "page-snapshot", url: location.href, refresh }),
+        chrome.runtime
+          .sendMessage({ type: "share-get-active", url: location.href })
+          .catch(() => null),
+      ]);
+      if (g === refreshGeneration.current) {
+        setLib(next);
+        setLibraryReady(true);
+        setSharedOverlay(shareResp?.ok ? (shareResp.data as SharedOverlay | null) : null);
+      }
     } catch (e) {
       tell(String(e));
     }
   }
+  useEffect(() => {
+    let handoffStarted = false;
+    const tryHandoff = () => {
+      if (handoffStarted) return true;
+      const el = document.querySelector<HTMLElement>("[data-localmark-share-token]");
+      if (!el) return false;
+      const token = el.getAttribute("data-localmark-share-token")?.trim();
+      const mode = el.getAttribute("data-localmark-share-mode");
+      if (!token || mode === "web") return true;
+      handoffStarted = true;
+      void chrome.runtime
+        .sendMessage({ type: "share-open", origin: location.origin, token })
+        .then((resp) => {
+          if (resp?.ok && typeof resp.data?.url === "string") {
+            window.location.replace(resp.data.url);
+          }
+        })
+        .catch(() => {});
+      return true;
+    };
+    if (tryHandoff()) return;
+    const obs = new MutationObserver(() => {
+      if (tryHandoff()) obs.disconnect();
+    });
+    obs.observe(document.documentElement, { childList: true, subtree: true });
+    const stopTimer = setTimeout(() => obs.disconnect(), 8000);
+    return () => {
+      obs.disconnect();
+      clearTimeout(stopTimer);
+    };
+  }, [url]);
   const pageInfo = (): PageInfo => ({ ready: true, url: canonicalUrl(location.href), title: document.title,
     favicon: document.querySelector<HTMLLinkElement>('link[rel~="icon"]')?.href ?? "",
     version: __LOCALMARK_VERSION__, located: painter.orderedIds(), approximate: [...painter.approximate], excerpts: Object.fromEntries(painter.excerpts), picking: snapshot.current.picking });
@@ -200,6 +254,22 @@ function App() {
         setUrl(canonicalUrl(location.href));
         reply(pageInfo());
       }
+      if (m.type === "capture-article") {
+        const expectedUrl = "url" in m && typeof m.url === "string" ? m.url : "";
+        const actualUrl = canonicalUrl(location.href);
+        if (expectedUrl && expectedUrl !== actualUrl) {
+          reply({ ok: false, error: "页面已切换，请稍后重试。" });
+          return;
+        }
+        try {
+          const marks = snapshot.current.current?.annotations ?? [];
+          const article = captureArticleSnapshot(document, actualUrl, marks);
+          reply({ ok: true, article });
+        } catch (error) {
+          reply({ ok: false, error: error instanceof Error ? error.message : String(error) });
+        }
+        return;
+      }
       if (m.type === "page-action" && "action" in m) {
         if (m.url !== canonicalUrl(location.href)) { reply({ ok: false, error: "页面已切换，请稍后重试。" }); return; }
         if (m.action === "pick-element" || m.action === "cancel-pick") {
@@ -227,7 +297,7 @@ function App() {
       if (paintTimer) return;
       paintTimer = setTimeout(() => {
         paintTimer = undefined;
-        painter.paint(snapshot.current.current?.annotations ?? [], true);
+        painter.paint(snapshot.current.activeAnnotations, true);
         setGeometry((v) => v + 1);
         publish();
       }, 250);
@@ -397,6 +467,12 @@ function App() {
         return;
       }
       e.preventDefault();
+      if (snapshot.current.sharedOverlay) {
+        keepHover();
+        hoverPoint.current = { x: e.clientX, y: e.clientY };
+        setHover({ ids: hits, x: e.clientX, y: e.clientY });
+        return;
+      }
       setOverlaps({
         ids: hits,
         x: e.clientX + 8,
@@ -447,12 +523,12 @@ function App() {
   }, []);
   useEffect(() => {
     painter.setVisible(marksVisible);
-    painter.paint(current?.annotations ?? [], true);
+    painter.paint(activeAnnotations, true);
     publish();
     setGeometry((v) => v + 1);
   }, [url, paintKey, marksVisible]);
   useEffect(() => {
-    painter.updateCommentIndicators(current?.annotations ?? []);
+    painter.updateCommentIndicators(activeAnnotations);
   }, [url, commentKey]);
   const edit = (m: Mark, x = innerWidth / 2 - 160, y = 100) => {
     clearTimeout(hoverTimer.current);
@@ -561,12 +637,133 @@ function App() {
       tell("暂未找到原文。可点击“重新绑定”后选择对应文字。");
     else setFocused(m.id);
   }
+  async function importShared() {
+    if (!sharedOverlay || sharedBusy) return;
+    setSharedBusy(true);
+    try {
+      const resp = await chrome.runtime.sendMessage({ type: "share-import" });
+      if (!resp?.ok) throw new Error(resp?.error || "保存失败");
+      const summary = resp.data as ShareImportSummary;
+      setSharedOverlay(null);
+      setSharedExpanded(false);
+      await load(false);
+      const added = summary.importedAnnotations + summary.importedVideoMarks;
+      if (added > 0) {
+        tell(`已保存到我的库（新增 ${added} 条标注）`);
+      } else if (summary.skippedDuplicates > 0) {
+        tell("这些分享标注已在你的库中");
+      } else {
+        tell("已保存到我的库");
+      }
+    } catch (e) {
+      tell(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSharedBusy(false);
+    }
+  }
+  async function dismissShared() {
+    if (sharedBusy) return;
+    setSharedOverlay(null);
+    setSharedExpanded(false);
+    await chrome.runtime.sendMessage({ type: "share-dismiss" }).catch(() => {});
+  }
+  function seekVideo(sec: number) {
+    const video = document.querySelector<HTMLVideoElement>("video");
+    if (!video) {
+      tell("当前页面未检测到可跳转的视频播放器");
+      return;
+    }
+    video.currentTime = Math.max(0, sec);
+    void video.play().catch(() => {});
+  }
   const hoverComments = (hover?.ids ?? []).flatMap(id => {
-    const mark = current?.annotations.find(annotation => annotation.id === id);
+    const mark = activeAnnotations.find(annotation => annotation.id === id);
     return mark ? [mark] : [];
   });
+  const sharedLocatedCount = sharedOverlay ? painter.orderedIds().length : 0;
   return (
     <>
+      {sharedOverlay && (
+        <div className="share-banner" role="region" aria-label="分享标注视图">
+          <div className="share-banner-main">
+            <span className="share-banner-title">
+              正在查看 <strong>{sharedOverlay.ownerName}</strong> 分享的标注
+            </span>
+            <span className="share-banner-meta">
+              {sharedOverlay.annotations.length > 0 && (
+                <>已定位 {sharedLocatedCount}/{sharedOverlay.annotations.length} 条</>
+              )}
+              {sharedOverlay.annotations.length > 0 && sharedOverlay.videoMarks.length > 0 && " · "}
+              {sharedOverlay.videoMarks.length > 0 && (
+                <>视频标注 {sharedOverlay.videoMarks.length} 条</>
+              )}
+            </span>
+            <div className="share-banner-actions">
+              {(sharedOverlay.comment || sharedOverlay.videoMarks.length > 0) && (
+                <button
+                  type="button"
+                  disabled={sharedBusy}
+                  onClick={() => setSharedExpanded((v) => !v)}
+                >
+                  {sharedExpanded ? "收起详情" : "查看详情"}
+                </button>
+              )}
+              <button
+                type="button"
+                className="primary"
+                disabled={sharedBusy}
+                onClick={() => void importShared()}
+              >
+                {sharedBusy ? "保存中…" : "保存到我的库"}
+              </button>
+              <button
+                type="button"
+                disabled={sharedBusy}
+                onClick={() => { window.location.href = sharedOverlay.webModeUrl; }}
+              >
+                纯享版分享页
+              </button>
+              <button
+                type="button"
+                disabled={sharedBusy}
+                onClick={() => void dismissShared()}
+              >
+                退出
+              </button>
+            </div>
+          </div>
+          {sharedExpanded && (
+            <div className="share-banner-details">
+              {sharedOverlay.comment && (
+                <div className="share-banner-comment">
+                  <strong>网页评论：</strong>
+                  <span>{sharedOverlay.comment}</span>
+                </div>
+              )}
+              {sharedOverlay.videoMarks.length > 0 && (
+                <div className="share-banner-videos">
+                  {sharedOverlay.videoMarks.map((vm, idx) => {
+                    const sec = Math.max(0, Math.floor(vm.time));
+                    const mm = String(Math.floor(sec / 60)).padStart(2, "0");
+                    const ss = String(sec % 60).padStart(2, "0");
+                    return (
+                      <button
+                        key={idx}
+                        type="button"
+                        className="share-video-item"
+                        onClick={() => seekVideo(vm.time)}
+                      >
+                        <span className="share-video-time">{mm}:{ss}</span>
+                        <span className="share-video-text">{vm.note || vm.text || vm.kind}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
       {libraryReady && <div className="page-tools" role="group" aria-label="网页工具">
       {showVisibilityButton && <AnnotationVisibilityButton visible={marksVisible} toggle={() => changeMarkVisibility(!marksVisible)} />}
       {showElementButton && <ElementPickButton picking={picking} toggle={() => {
@@ -578,11 +775,20 @@ function App() {
       {marksVisible && !picking && <ElementOverlays focused={focused}
         hovered={!draft && !overlaps ? hover?.ids : []} buttonRef={elementButtonRef}
         keepHover={keepHover} leaveHover={leaveHover}
-        items={(current?.annotations ?? []).flatMap(m => {
+        items={activeAnnotations.flatMap(m => {
           const element = painter.elements.get(m.id);
           return element && draft?.id !== m.id ? [{ id: m.id, element, color: m.color, label: m.text }] : [];
         })}
-        edit={(id, x, y) => { const mark = current?.annotations.find(m => m.id === id); if (mark) edit(mark, x, y); }} />}
+        edit={(id, x, y) => {
+          if (sharedOverlay) {
+            keepHover();
+            hoverPoint.current = { x, y };
+            setHover({ ids: [id], x, y });
+            return;
+          }
+          const mark = current?.annotations.find(m => m.id === id);
+          if (mark) edit(mark, x, y);
+        }} />}
       {draft?.anchor.kind === "element" && draft.element && <ElementOverlays preview items={[
         { id: "draft", element: draft.element, color: draft.color },
       ]} />}
@@ -592,7 +798,7 @@ function App() {
         style={{ left: "2px" }}
         data-geometry={geometry}
       >
-        {current?.annotations.map((m) => {
+        {activeAnnotations.map((m) => {
           const range = painter.target(m.id);
           if (!range) return null;
           const top = Math.max(
@@ -624,7 +830,14 @@ function App() {
                 setHover({ ids: [m.id], x: rect.right, y: rect.top });
               }}
               onBlur={() => setHover(null)}
-              onClick={() => jump(current, m)}
+              onClick={() => {
+                if (sharedOverlay) {
+                  if (!painter.jump(m.id)) tell("暂未找到原文位置，可点击「纯享版分享页」查看完整内容");
+                  else setFocused(m.id);
+                } else if (current) {
+                  jump(current, m);
+                }
+              }}
             />
           );
         })}

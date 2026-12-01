@@ -92,6 +92,8 @@ export async function saveCloudAuth(auth: CloudAuth | null): Promise<void> {
 }
 
 const defaultFetch: typeof fetch = (input, init) => globalThis.fetch(input, init);
+const timeoutSignal = (ms = 20000): AbortSignal | undefined =>
+  typeof AbortSignal !== "undefined" && "timeout" in AbortSignal ? AbortSignal.timeout(ms) : undefined;
 
 export async function cloudLogin(
   serverUrl: string,
@@ -160,7 +162,7 @@ export class RemoteApiStore implements PageStore {
       Authorization: `Bearer ${this.auth.token}`,
       ...extraHeaders,
     };
-    const init: RequestInit = { method, headers };
+    const init: RequestInit = { method, headers, signal: timeoutSignal(20000) };
     if (body !== undefined) {
       headers["Content-Type"] = "application/json";
       init.body = JSON.stringify(body);
@@ -231,6 +233,7 @@ export class RemoteApiStore implements PageStore {
           Authorization: `Bearer ${this.auth.token}`,
           "Content-Type": blob.type || "application/octet-stream",
         },
+        signal: timeoutSignal(30000),
         body: blob,
       },
     );
@@ -248,6 +251,7 @@ export class RemoteApiStore implements PageStore {
       {
         method: "GET",
         headers: { Authorization: `Bearer ${this.auth.token}` },
+        signal: timeoutSignal(20000),
       },
     );
     if (resp.status === 404) return null;

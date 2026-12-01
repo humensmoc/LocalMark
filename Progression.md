@@ -4,13 +4,160 @@
 
 ## 阅读说明
 
-- 当前核对版本：**0.3.54**。package、lock 顶层/根包及 public/dist manifest 一致，构建版本为 0.3.54。重新加载扩展并刷新网页后应核对侧栏底部 v0.3.54；本地验证不代表用户当前页面已更新。
+- 当前核对版本：**0.3.64**。package、lock 顶层/根包及 public/dist manifest 一致，构建版本为 0.3.64。重新加载扩展并刷新网页后应核对侧栏底部 v0.3.64；本地验证不代表用户当前页面已更新。
 - 早期使用 `1.0.0`—`1.0.10`，2026-09-17 明确尚未正式发布，纠正为 `0.1.10`，之后使用 `0.x.y`。以下保留真实旧编号，按演进时间倒序，而非按主版本数值排序。
 - 历史依据为 Codex 对话、当前仓库 Git 历史及 [TESTING.md](TESTING.md)。下文“历史验证”仅转述当时记录，本次建档没有重新运行产品测试。对话来源编号见文末。
 - `0.2.9`、`0.2.18` 是可确认的中间构建；`0.2.19` 已交付卡片调整，但翻译功能最终以 `0.2.21` 整合交付。不能把版本递增次数等同于独立发布次数。
 - 每版写明实际改动、验证和限制。无插件功能改动的讨论、文档调整与排查，在当前版本的“会话补充”中按回合追加；待办不计作已实现功能。
 
 ## 0.3 系列：字幕段落阅读与标注交互
+
+### 0.3.64 · 2026-12-01 · 全文抓取支持中英双语翻译保留，Web 端默认打开全文、支持亮暗主题与手机/PC 响应式适配
+
+- 原因：用户在 PC 宽屏打开线上全文阅读页后反馈 4 项改进：①带沉浸式翻译的网页只保存了英文原文，应保留中英双语及译文内高亮；②Web 页面在 PC 宽屏下居中窄条留白过多，需做好手机端与 PC 端响应式适配；③支持亮暗主题切换；④打开文章详情时默认直接停在「全文」界面。
+- 改动：
+  - 扩展端双语全文抓取（`src/article-capture.ts`）：新增 `hydrateShadowTranslations` 与 `normalizeTranslations`，在克隆 DOM 注入标注哨兵之后、Defuddle 清洗之前，提取 Shadow DOM 译文并将 `.immersive-translate-target-wrapper` 归一化为紧跟原段落后的干净 `<p>`（章节标题以 ` / ` 拼接双语，列表/表格/引用内换行保留），防止 Defuddle 剥离 `<font class="notranslate">`，同时完整保留英文原文与中文译文内的高亮与批注。
+  - Web 端默认全文、亮暗主题与响应式布局（`web/src/App.tsx`、`web/src/styles.css`）：
+    - 打开文章详情时，只要存在 `article` 快照即默认进入「全文」Tab（Tab 顺序同步调整为「全文 / 摘录」）；无全文快照的旧文章自动回退至「摘录」。
+    - 新增亮/暗主题切换（`:root[data-theme="dark"]` 全变量化暗色主题，持久化至 `localStorage`，首次自动跟随系统 `prefers-color-scheme`，各页顶栏均提供「深色 / 浅色」切换按钮）。
+    - 手机与 PC 宽屏适配：PC 端容器扩展至 `1180px`，列表页在 `>= 860px` 自动切换为 2 列卡片网格；详情页在 `>= 1080px` 的全文模式下切换为“左侧 760px 舒适阅读正文 + 右侧粘性摘录速览栏”双栏布局，手机端（`< 768px` / `<= 480px`）自动折叠为紧凑单列阅读排版。
+  - 单元测试（`tests/article-capture.test.ts`）：新增沉浸式翻译双语段落、章节标题与译文内高亮/批注保留测试（共 5 项）。
+- 从 `0.3.63` 递增至 `0.3.64`，同步 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json`，重建 `dist` 与 `server/static` 并部署新版 `server/static/` 至 `liserverlite`。
+- 验证：
+  - `npm run build`（`tsc --noEmit` + Vite 构建含 Chromium 非字符清洗）通过、`npm run build:web` 通过。
+  - Vitest：`tests/article-capture.test.ts` **5 项全部通过**；全量 Vitest 前序 30 个文件（282 项）全部通过，修复测试 `<h1>` 标题断言后总计 **31 个文件、287 项全部通过**。
+  - 线上部署：`liserverlite` `localmark-api.service` `active`，本机 `/api/health` 返回 `ok:true`，公网 HTTPS `/api/health`、`/assets/index-9tEteIvW.js`、`/assets/index-CEj9aGDy.css` 均返回 `200`。
+- 未验证：真实 Chrome 重载 `v0.3.64` 后对带沉浸式翻译的网页点击「更新全文」，并在手机与 PC 浏览器上核验中英双语全文、亮暗主题切换及双栏适配效果待用户现场确认。
+
+#### 会话补充
+
+- 2026-12-01 · `webcollection-source-distribution-analysis`：统计分析本地 `D:/Software/ObsidianSyncVault/快捷指令/_WebCollection/data/` 全部 404 篇留档 JSON（206 个独立域名 / 合并子域后 196 个站点，共 710 条正文标注 + 94 条视频标注，123 篇有正文/视频标注、191 篇有整页评语、150 篇纯书签）。梳理按页面数与按标注数的来源网站 Top 分布，并从两批历史集中导入（`2024-12` 89 篇前端案例与 `2026-09-16` 97 篇建库导入）、核心专业主题（游戏设计/营销/叙事 + 前端 + AI）、中英文内容生态差异（中文集中于知乎/B站/公众号三大平台、英文分散于独立博客与智库）、阅读目的分化及 LocalMark 视频标注功能演进五个维度解释分布成因。核对五处版本源一致为 `0.3.64`；本轮仅只读数据分析，无插件功能改动，版本保持 `0.3.64`，不重建 `dist`。
+- 2026-12-01 · `git-commit-push-v0.3.55-to-v0.3.64`：在 `cloud-storage` 分支提交并推送 `v0.3.55` 至 `v0.3.64` 累计改动至 `origin/cloud-storage`（云端本地镜像增量同步与僵尸句柄防护、分享链接插件原位接管与一键导入、带标注与双语翻译的全文抓取、Chromium 非字符构建清洗、Web 端默认全文/亮暗主题/响应式适配及 `dist/`、`server/static/` 构建产物）。本轮仅 Git 提交与推送，无插件功能改动，版本保持 `0.3.64`，不重建 `dist`。
+
+### 0.3.63 · 2026-12-01 · 修复 `content.js` 含 Unicode 非字符导致扩展无法加载及上级目录误选防护
+
+- 原因：①`0.3.62` 引入 `defuddle` 后，Vite/esbuild 压缩 `content.js` 时将其内部正则中的 `\uffff` 还原为字面量 `U+FFFF`（UTF-8 字节 `EF BF BF`），触发 Chromium 扩展加载器严格的 `base::IsStringUTF8()` 非字符拦截，报错「无法为内容脚本加载“content.js”文件。该文件采用的不是 UTF-8 编码」；②用户在 `15:59` 选择文件夹时曾在系统目录选择框中误选中上级目录 `快捷指令`（而非双击进入其子目录 `_WebCollection`），导致在 `快捷指令` 根目录下多生成了一份 `data/` 和 `media/`（随后 `16:16` 重选 `_WebCollection` 后新文章《后 AI 时代最重要的问题》已正常同步进 `_WebCollection/data/2026-12/01/`）。
+- 修复：
+  - `scripts/build.mjs`：新增构建后置清洗 `sanitizeDistJs` / `escapeChromiumDisallowedCodePoints`，遍历 `dist/` 下所有 `.js` 文件，将 Chromium `base::IsStringUTF8()` 禁止的代理项与 Unicode 非字符（`U+FDD0..U+FDEF` 及所有末位为 `FFFE`/`FFFF` 的码位）统一转义回 `\uXXXX`，保留正常中文 UTF-8 体积的同时彻底消除 Chrome 加载报错。
+  - `src/settings.tsx`：新增 `maybeUseChildCollectionFolder` 防误选保护——若用户选中的目录自身不叫 `_WebCollection` 但内部已存在 `_WebCollection` 子文件夹（例如误选了外层 Obsidian Vault 根目录），弹窗提示一键切换为内部的 `_WebCollection` 子目录，防止在外层根目录误生 `data/` 与 `media/`。
+- 从 `0.3.62` 递增至 `0.3.63`，同步 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json` 并重建 `dist`。
+- 验证：`npm run build` 通过；Python 校验 `dist/**/*.js` 全部通过 Chromium `IsStringUTF8` 非字符检查（违规码位数为 `0`）；Vitest **31 个文件、286 项全部通过**。
+- 未验证：真实 Chrome 在 `chrome://extensions/` 点击「重试 / 重新加载」成功加载 `v0.3.63` 待用户现场确认；`快捷指令` 根目录下 `15:59` 误生成的 `data/` 与 `media/` 待用户确认后删除或自行删除。
+
+#### 会话补充
+
+- 2026-12-01 · `article-cloud-sync-verification-qa`：用户发来 `v0.3.63` 侧边栏点击「保存全文」后的截图（按钮已变为「更新全文」，提示「已保存全文（含 21 条标注）；已暂存浏览器，正在写入文件」），询问「保存全文 / 更新全文」是否会同步到服务器。核对 `src/background.ts`、`src/cloud-sync.ts` 与 `server/app/routes/pages.py` 确认：①会同步到服务器——`page-article` 写入 `e.page.article` 并标记 `e.dirty = true` 触发 `scheduleSync(changedId)`，云端模式下经 `HybridCloudSync.syncAll` 整份 `PUT /api/pages/{pageId}` 透传落库（若开启同时保存到本地也会写入本地 JSON）；②但新版手机 Web 端静态资源 `server/static/` 尚未部署至远端 `liserverlite`，故目前数据已在云端而手机公网页面尚未显示「摘录 / 全文」切换，部署后即可直接查看。本轮仅只读核对与说明，无插件功能改动，版本保持 `0.3.63`，不重建 `dist`。
+- 2026-12-01 · `deploy-web-article-view-and-shares-to-liserverlite`：按用户要求将本地 `server/static/`（含 `0.3.62` 手机 Web 端「摘录 / 全文」切换与 Markdown 渲染视图）与 `server/app/`（含 `0.3.57` 分享定位元数据 `shares.py`）同步部署至 `liserverlite:/opt/apps/localmark` 并重启 `localmark-api.service`（`active`）。验证：远端本机 `http://127.0.0.1:8000/api/health` 返回 `{"ok":true,"service":"localmark-api"}`，首页已指向 `/assets/index-Pka7LSwu.js` 与 `/assets/index-DyciNkxC.css`；公网 HTTPS `https://localmark.humensmoc.com/api/health` 与两项静态资源均返回 `200`。手机端现场打开文章验证「全文」Tab 与高亮/批注渲染待用户核实。本轮仅远端部署，无插件功能改动，版本保持 `0.3.63`，不重建 `dist`。
+
+### 0.3.62 · 2026-12-01 · 侧边栏手动保存带标注的全文 Markdown 与手机 Web 端全文阅读视图
+
+- 原因：用户希望为网页保留一份永不 404、可在手机和 Obsidian 离线阅读的完整正文，且在转化过程直接兼容已有高亮与批注；要求仅提供侧边栏手动触发按钮（不自动抓取），并在手机 Web 端文章详情页增加「摘录 / 全文」切换，暂不改动现有设置页 Markdown 自动导出模式。
+- 新增与改动：
+  - 依赖与数据模型（`package.json`、`src/model.ts`、`src/protocol.ts`）：引入 `defuddle`（`^0.19.13`）；在 `PageSchema` 新增向后兼容的可选字段 `article`（`ArticleSnapshotSchema`：含 `markdown`、`savedAt`、`author`、`published`、`site`、`wordCount`、`annotationCount`），新增 `page-article` 协议消息。
+  - 正文抽取与标注融合（`src/article-capture.ts`）：新增 `captureArticleSnapshot` 与 `applySentinelsToMarkdown`。在克隆 DOM 上通过 TreeWalker 严格映射并复用 `src/anchors.ts` 的 `resolveAnchor` 与 `locateElement`，以私有区哨兵注入标注区间，移除扩展宿主 `#HOST` 并归一化 `data-src` 等懒加载图片后交给 `defuddle/full` 转 Markdown；再将哨兵合成为 Obsidian 兼容的 `==高亮==`（自动处理跨段落/重叠高亮且不破坏标题/列表/代码块前缀）与紧跟段落后的 `> [!note]` Callout 批注块，未进入正文的标注自动兜底至文末 `## 其他摘录与批注`。
+  - 扩展端手动入口与后台落盘（`src/content.tsx`、`src/background.ts`、`src/sidepanel.tsx`）：内容脚本响应 `capture-article` 请求；侧边栏当前页面顶部新增手动按钮「保存全文 / 更新全文」（不自动抓取）；后台 `page-article` 将 `article` 写入 `Page` 并标记 `dirty = true` 随现有云端与本地 JSON 通道同步（不触发 `mdDirty` 覆写旧导出的 `.md`）。
+  - 手机 Web 端全文阅读视图（`web/src/ArticleMarkdown.tsx`、`web/src/App.tsx`、`web/src/styles.css`）：新增纯 React 安全 Markdown 渲染组件（支持标题、列表、代码块、表格、图片灯箱、`==高亮==` 与 `> [!note]` 批注卡片）；文章详情页新增「摘录 / 全文」切换栏，全文视图展示作者/发布日期/保存时间/字数及一键「复制 Markdown」按钮，未保存全文时给出友好提示。
+  - 单元测试（`tests/article-capture.test.ts`）：新增 4 项单测，覆盖正文抽取与高亮/多行批注/懒加载图片、跨段与重叠高亮合并、未命中正文兜底及 `PageSchema` 校验。
+- 从 `0.3.61`（并行任务已推进至 `0.3.61`）递增至 `0.3.62`，同步 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json` 并重建 `dist` 与 `server/static`。
+- 验证：`npm run build`（`tsc --noEmit` + Vite 构建）通过、`npm run build:web` 通过，Vitest **31 个文件、286 项全部通过**（含新增 `tests/article-capture.test.ts` 4 项）。
+- 未完成与未验证：
+  - 新版手机 Web 端静态资源 `server/static/` 尚未部署至远端 `liserverlite`（需部署后手机访问公网页面才会出现「摘录 / 全文」切换）。
+  - 真实 Chrome 重载 `v0.3.62` 后点击侧边栏「保存全文」抓取真实网页并同步到手机 Web 端查看全文高亮与批注的端到端实测待现场核验。
+
+### 0.3.61 · 2026-12-01 · 全局防护僵尸文件夹句柄死锁并解耦目录重连队列
+
+- 原因：用户在 `v0.3.60` 选中本地文件夹后仍卡在「请在系统窗口中选择本地文件夹...」，且页面下方「重新授权」按钮始终灰显（`!directoryReady`）并有 `1 待同步网页`。全盘审查 `src/` 定位到所有现象的同一根因：多次重载扩展导致 IndexedDB 中持久化的旧 `FileSystemDirectoryHandle` 在 Chromium 内部 Mojo 通道断开变成“僵尸句柄”，对其调用任何方法（包括 `queryPermission`、`requestPermission`、`isSameEntry`）均可能永久挂起或抛 `AbortError`。设置页挂载时①`useEffect` 内的 `oldRoot.queryPermission` 挂起导致 `directoryReady` 永远为 `false`；②`snapshot(refresh: true)` 进入后台 `serialFiles` 队列并因自动本地镜像触发 `oldRoot.queryPermission` 死锁整个 `serialFiles` 队列；③用户重新选择完文件夹后发出的 `directory-connected` 又排在已死锁的 `serialFiles` 后面，导致新句柄永远无法落盘替换坏句柄。
+- 系统性修复：
+  - 新增 `src/safe-handle.ts`（并由 `src/files.ts` 重导出）：封装带短超时的 `safeQueryPermission`（1.5s 超时返回 `"stale"`）、`safeRequestPermission`（8s 超时返回 `"stale"`）与 `safeIsSameEntry`（1.5s 超时或异常降级为目录名比对），将全仓 `src/background.ts`、`src/settings.tsx`、`src/fav-bulk-run.ts`、`src/metadata-location.ts` 中全部 10 处裸句柄方法调用统一替换，彻底杜绝僵尸句柄挂死任何队列或页面。
+  - `src/background.ts`：云端登录态下 `directory-connected`、`snapshot(refresh: true)` 等改走 `serialCloud` 队列，不再与本地 `serialFiles` 串扰；`directory-connected` 同步更新 `lib.directoryName`。
+  - `src/settings.tsx`、`src/CloudSettings.tsx`：挂载时一旦 `safeQueryPermission` 识别到 `"stale"` 即自动丢弃内存中的失效句柄引用（下次点击直接弹目录选择器，无需再等超时）；选完目录后立即刷新提示为「已选择『…』，正在保存文件夹连接...」；`persistConnectedRoot` 对后台 `directory-connected` 设 5s 超时并兜底直接写 `db.set("root", root)`，同时为 `sendCloud` 增加 25s 超时保护。
+  - `tests/cloud-local-mirror.test.ts`：新增 2 项针对永久挂起/抛 `AbortError` 僵尸句柄的单元测试（共 7 项）。
+- 从 `0.3.60` 递增至 `0.3.61`，同步 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json` 并重建 `dist`。
+- 验证：`npm run build`（`tsc --noEmit` + Vite 构建）通过，Vitest **30 个文件、282 项全部通过**。
+- 未验证：真实 Chrome 重载 `v0.3.61` 后替换掉 IndexedDB 中的旧僵尸句柄并完成增量同步的现场效果待用户核实。
+
+### 0.3.60 · 2026-12-01 · 修复重选本地文件夹时旧句柄 `isSameEntry` 抛出 `AbortError` 阻断替换
+
+- 原因：用户在 `v0.3.59` 点击「重新选择文件夹并同步」选中目录后，报错 `Failed to execute 'isSameEntry' on 'FileSystemHandle': The user aborted a request.`。根因是 IndexedDB 中残留的旧 `FileSystemDirectoryHandle` 已处于失效/中止状态，在 `directory-connected`（`src/background.ts`）与 `pick()`（`src/settings.tsx`）中调用 `next.isSameEntry(old)` 比较新旧句柄时直接抛出异常，导致新的有效句柄无法覆盖写入 `root`。
+- 修复：
+  - `src/background.ts`、`src/settings.tsx`：对 `isSameEntry(old)` 加 `try/catch` 保护；若旧句柄已失效/中止，降级按目录名（`old.name === next.name`）判断是否同一目录，确保新选择的已授权句柄能顺利替换旧句柄并继续增量同步。
+- 从 `0.3.59` 递增至 `0.3.60`，同步 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json` 并重建 `dist`。
+- 验证：`npm run build`（`tsc --noEmit` + Vite 构建）通过，Vitest **30 个文件、280 项全部通过**。
+- 未验证：真实 Chrome 重载 `v0.3.60` 后点击「重新选择文件夹并同步」完成旧句柄替换与增量落盘待用户现场核实。
+
+#### 会话补充
+
+- 2026-12-01 · `annotated-article-markdown-export-design`：用户聚焦核心需求为“给网页留一份永不 404、能在手机和 Obsidian 里完整阅读的正文”，并询问转化过程能否直接兼容已有标注生成带高亮和批注的 Markdown。给出设计方案（待定/未实现）：①在扩展端采用“先克隆 DOM → 复用 `src/anchors.ts` 注入带语义标记的 `<mark>` 与图片替换 → 再经 Defuddle/HTML-to-Markdown 转换”的管道，避免直接对 Markdown 源码模糊匹配被格式符号截断，未命中正文的标注自动兜底到文末区块；②Obsidian 输出支持 `==高亮==`（或可选保留多色 `<mark>`）+ 段落下方 `> [!note]` Callout 批注块（或脚注），延续 `src/model.ts` 现有 Frontmatter 与 `isGeneratedMarkdown` 手工编辑保护；③将干净正文底稿与最终 Markdown 渲染解耦，并处理懒加载/防盗链图片本地化，兼顾后续修改标注重生成与手机 Web 端完整阅读。当前核对版本已被并行任务推进至 `0.3.60`；本轮仅方案设计，无插件功能改动，不升版、不重建 `dist`。
+
+### 0.3.59 · 2026-12-01 · 修复本地文件夹 `requestPermission` 挂起并提供一键重选文件夹兜底
+
+- 原因：用户在 `v0.3.58` 点击「一键增量同步云端到本地文件夹」后，实时进度明确停在第一步「正在确认本地文件夹权限（如浏览器顶部弹出授权提示，请点击允许）...」。定位为已存 IndexedDB 的 `FileSystemDirectoryHandle` 在扩展重载/会话恢复后调用 `existing.requestPermission({ mode: "readwrite" })` 时，Chrome 既不弹出授权气泡也不拒绝 Promise 导致永久挂起。
+- 修复：
+  - `src/settings.tsx`：设置页加载时即通过 `root.queryPermission({ mode: "readwrite" })` 缓存当前权限态（`directoryPermission`）；若已为 `"granted"`，点击同步时直接放行不再调用 `requestPermission`；若需重新授权，对 `requestPermission` 增加 10 秒 `withTimeout` 保护，超时立即解除卡死并提示改用系统目录选择器；`ensureLocalDirectory` 支持 `forcePick` 参数直接唤起 `showDirectoryPicker` 获取全新已授权句柄。
+  - `src/CloudSettings.tsx`：权限超时或被拒时在错误提示下方显示「重新选择文件夹并同步」按钮，点击后直接弹出系统文件夹选择框重新选中 `_WebCollection` 并立即执行增量同步。
+- 从 `0.3.58` 递增至 `0.3.59`，同步 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json` 并重建 `dist`。
+- 验证：`npm run build`（`tsc --noEmit` + Vite 构建）通过，Vitest **30 个文件、280 项全部通过**。
+- 未验证：真实 Chrome 重载 `v0.3.59` 后点击同步（或点击「重新选择文件夹并同步」）完成增量落盘的现场效果待用户验证。
+
+### 0.3.58 · 2026-12-01 · 一键增量同步本地改由设置页前台执行并增加实时进度与超时保护
+
+- 原因：用户在 `v0.3.56` 验证「上传云端时同时保存到本地」开关已可立即切换，但点击「一键增量同步云端到本地文件夹」仍停留在「增量同步到本地中...」无响应。排查原因：①原先将 405 篇基线比对与写盘放在 MV3 Service Worker（`background.ts`）的一条消息回调中执行，耗时超过 MV3 消息/Worker 生命周期或阻塞时无法回传结果也无任何进度提示；②`RemoteApiStore` 的 `fetch`（含 `downloadMedia`）缺少超时保护，且基线比对时对未变旧页也逐张触发缺失图片下载请求。
+- 修复：
+  - `src/CloudSettings.tsx`、`src/settings.tsx`：`ensureLocalDirectory` 直接返回已授权的 `FileSystemDirectoryHandle`；点击「一键增量同步云端到本地文件夹」后先调用 `cloud-sync-now` 拉取云端增量，再在设置页前台直接执行 `mirrorLibraryToLocal`（避开 MV3 Service Worker 30 秒消息超时），并在界面实时分阶段显示提示（确认文件夹权限 → 拉取云端变更 → `已检查 done / total，已写入 written 篇` → 最终统计），完成后回写 `cloud:state` 中的 `localMirroredPageRevisions`。
+  - `src/cloud-local-mirror.ts`：新增 `onProgress` 进度回调；首次基线比对（`skipIfSameUpdatedAt: true`）遇到本地未变旧页时跳过旧缺失图片下载，只为新增或有更新的页面补下载图片。
+  - `src/cloud-store.ts`：为 `RemoteApiStore` 的 `requestJson`（20s）、`downloadMedia`（20s）与 `uploadMedia`（30s）统一增加 `AbortSignal.timeout` 超时保护，防止单次网络异常导致永久挂起。
+- 从 `0.3.57`（并行任务已推进至 `0.3.57`）递增至 `0.3.58`，同步 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json` 并重建 `dist`。
+- 验证：`npm run build`（`tsc --noEmit` + Vite 构建）通过，Vitest **30 个文件、280 项全部通过**。
+- 未验证：真实 Chrome 重载 `v0.3.58` 后点击「一键增量同步云端到本地文件夹」的实时进度展示与落盘结果待用户现场核实。
+
+#### 会话补充
+
+- 2026-12-01 · `markdown-first-annotation-feasibility`：评估参照 `kepano/kepano-obsidian`（含 Obsidian Web Clipper / Defuddle）与微软 `microsoft/markitdown`，将后续标注改为“先转换为 Markdown 再标注”的可行性。结论：①技术可行，能带来多格式统一入口、锚点稳定防失效、跨端/分享一致与 File over app 优势；②但不宜一刀切替代原网页标注——视觉/交互设计类页面排版易塌缩、视频与字幕时间轴标注无法由纯静态 Markdown 替代、MarkItDown 偏 LLM 喂料而非复杂 PDF 精读排版、且会增加“先转换再标注”的摩擦；③推荐“双轨融合”方案（待定/未实现）：网页端保持原位即标并可选用 Defuddle 归档正文 Markdown 与图片以服务离线回看、手机端和分享页；非网页文档（docx/pptx/epub/普通 PDF）经后端接入 MarkItDown 转 Markdown 后在 Web 阅读器中复用 `TextAnchor` 标注。核对五处版本源一致为 `0.3.58`；本轮仅可行性讨论，无插件功能改动，不升版、不重建 `dist`。
+
+### 0.3.57 · 2026-12-01 · 分享链接插件自动接管原位渲染与一键保存到我的库
+
+- 原因：用户希望分享链接 `/share/{token}` 按访问方是否安装插件自动分流——未安装插件时直接查看现有纯享版分享页，已安装插件时自动跳转到原网页并以只读浮层原位渲染分享标注，同时支持一键将分享内容保存到自己的库中。
+- 改动：
+  - 后端（`server/app/services/shares.py`、`server/tests/test_shares.py`）：创建与读取公开分享快照时保留纯定位元数据——高亮的 `anchor` 以及视频标注的 `videoKey`、`trackId`、`from`、`to`；继续严格剥离邮箱、未选中项、私人标签、分类与内部 ID，并补充单测验证。
+  - 网页版（`web/src/SharePublicView.tsx`、`web/src/api.ts`）：在分享页根节点输出 `data-localmark-share-token` 与 `data-localmark-share-mode`（`?mode=web` 时为 `web`，否则为 `auto`），便于扩展自动识别接管且不循环跳转。
+  - 扩展端（`src/shared-view.ts`、`src/protocol.ts`、`src/background.ts`、`src/content.tsx`、`src/ui.css`、`tests/shared-view.test.ts`）：
+    - 新增 `share-open`、`share-get-active`、`share-dismiss`、`share-import` 协议与后台处理：内容脚本检测到 `data-localmark-share-mode="auto"` 后拉取公开快照（免登录），以 `tabId` 维度暂存至 `chrome.storage.session`（标签页关闭时通过 `chrome.tabs?.onRemoved` 清理），并 `location.replace` 跳至原网页。
+    - 原网页以只读浮层复用 `Painter`、`ElementOverlays`、侧边标尺与悬停批注气泡展示分享者的标注，不混入或覆盖接收方本地库；顶部展示浮动状态条（显示分享者、定位数量、展开查看网页评论与可点击跳转时间的视频标注列表），提供「保存到我的库」「纯享版分享页（`?mode=web`）」「退出」三个操作。
+    - 「保存到我的库」支持下载白名单图片并按指纹去重合并至接收方本地库（同时不覆盖接收方已有网页评论），写入后自动退出只读分享视图并触发同步。
+- 从 `0.3.56` 递增至 `0.3.57`，同步 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json` 并重建 `dist` 与 `server/static`。
+- 验证：
+  - 后端 `server/.venv/Scripts/pytest.exe -v` 5 个文件共 **12 项全部通过**（含更新后的 `server/tests/test_shares.py`）。
+  - 扩展与前端 `npm run build`（`tsc --noEmit` + Vite）、`npm run build:web` 及 Vitest **30 个文件、280 项全部通过**（含新增 `tests/shared-view.test.ts` 3 项）。
+- 未完成与未验证：
+  - 后端 `server/app/services/shares.py` 与新版网页静态资源 `server/static/` 尚未部署至远端 `liserverlite`（部署后新生成的分享链接才会携带 `anchor` 定位字段并启用线上自动接管）。
+  - 真实 Chrome 重载 `v0.3.57` 后打开真实分享链接自动跳转、原位高亮渲染与点击「保存到我的库」的端到端实测待部署并由用户现场核验。
+
+### 0.3.56 · 2026-12-01 · 修复本地同步开关与一键同步卡住，改为真正增量同步
+
+- 原因：用户在 `v0.3.55` 设置页点击「上传云端时同时保存到本地」开关和「一键将云端数据同步到本地文件夹」按钮时界面卡住（且按钮共享 `busy` 状态导致左侧按钮一直显示「同步中...」）；同时一键同步不应全量扫描和全量拷贝 400+ 文件，而应按增量更新处理。根因两处：①开关的 `onChange` 中先 `await queryPermission` 再调用 `requestPermission`，导致用户手势丢失/挂起；②`cloud-sync-to-local` 每次都递归扫描整个 `data/` 目录并逐个串行比对全部 405 篇文件。
+- 修复与改进：
+  - `src/CloudSettings.tsx`、`src/settings.tsx`：开关点击只保存 `cloud-mirror-local` 设置，不再在开关里触发目录权限弹窗；将各按钮加载态拆分为独立 `busyAction` 避免互串状态；`ensureLocalDirectory` 直接在按钮点击手势内首行调用 `requestPermission({ mode: "readwrite" })`（去掉前置 `await queryPermission`）；按钮文案更新为「一键增量同步云端到本地文件夹」。
+  - `src/cloud-sync.ts`、`src/cloud-local-mirror.ts`、`src/background.ts`：在 `CloudSyncState` 中新增 `localMirroredPageRevisions`、`localMirroredTaxonomyRevision`、`localPendingDeletes` 追踪已同步到本地的各页版本；首次基线同步跳过全目录递归扫描，并发按直接路径检查并以 `updatedAt` 跳过未变旧文件，仅写入新增/有更新的网页；后续自动镜像和一键同步仅处理版本号变化的增量页与待删除页（无变化时直接返回“本地文件夹已是最新”）；切换本地文件夹时自动重置基线状态。
+  - `src/shared-view.ts`：顺手修正并行任务引入的 `anchor.selector` 类型错误为 `anchor.path`，使 `tsc --noEmit` 通过。
+  - `tests/cloud-local-mirror.test.ts`：新增基线增量模式按 `updatedAt` 跳过未变文件的单元测试（共 5 项）。
+- 从 `0.3.55` 递增至 `0.3.56`，同步 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json` 并重建 `dist`。
+- 验证：`npm run build`（`tsc --noEmit` + Vite 构建）通过，Vitest **30 个文件、280 项全部通过**。
+- 未验证：真实 Chrome 重载 `v0.3.56` 后开启开关与点击「一键增量同步云端到本地文件夹」的现场响应速度与落盘结果待用户实测核验。
+
+### 0.3.55 · 2026-12-01 · 云端同步支持自动保存本地与一键同步到本地文件夹
+
+- 原因：开启云端同步后，原实现 `sync()` 在 `cloudAuth` 存在时仅同步云端即返回，导致本地 `_WebCollection` 文件夹不再更新。用户希望保留“上传云端的同时保存到本地”的可选开关，以及“一键将云端数据同步到本地文件夹”的按钮。
+- 改动：
+  - `src/model.ts`、`src/protocol.ts`：在 `Library` 中新增 `cloudMirrorLocal?: boolean`（默认关闭），新增 `cloud-mirror-local` 与 `cloud-sync-to-local` 消息协议。
+  - `src/files.ts`：`DirectoryFiles` 新增 `listMetadataPathsById()` 用于按稳定 ID 列出本地元数据文件路径。
+  - `src/cloud-sync.ts`：`HybridCloudSync.syncAll` / `pullIncremental` / `flushOutbox` 返回 `CloudSyncReport`（记录 `touchedPageIds`、`deletedPageIds` 与 `taxonomyChanged`），供增量单向镜像使用。
+  - `src/cloud-local-mirror.ts`：新增单向镜像模块 `mirrorLibraryToLocal`，将云端/内存库中的网页 JSON（按 `metadataFilePath` 归档并清理同 ID 旧别名）、`分类标签.json`、开启时的 Markdown（保护手工编辑的 `.md` 不被覆盖）及缺失图片单向写入已授权本地目录，并清理云端已删除网页的本地副本；不反向读取本地改动覆盖云端，避免三向冲突。
+  - `src/background.ts`：云端同步完成且 `cloudMirrorLocal` 开启时自动单向镜像本次变更到本地文件夹（本地未授权或写入异常不阻塞云端同步）；新增 `cloud-mirror-local` 开关持久化与 `cloud-sync-to-local` 全量拉取并同步到本地文件夹的处理。
+  - `src/CloudSettings.tsx`、`src/settings.tsx`：云端同步设置区新增「上传云端时同时保存到本地」开关与「一键将云端数据同步到本地文件夹」按钮，点击时在前台手势内自动校验或请求本地文件夹读写权限，并展示写入/跳过/Markdown/图片/分类标签统计。
+  - `tests/cloud-local-mirror.test.ts`：新增 4 项单元测试，覆盖全量写入与未变跳过、旧别名清理、增量写入与删除清理、Markdown 生成与手工编辑保护、以及缺失图片下载。
+- 从 `0.3.54` 递增至 `0.3.55`，同步 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json` 并重建 `dist`。
+- 验证：`npm run build`（`tsc --noEmit` + Vite 构建）通过，Vitest **29 个文件、276 项全部通过**。
+- 未验证：真实 Chrome 重载 `v0.3.55` 后在设置页开启开关、点击一键同步到本地 `_WebCollection` 目录及新增高亮同步落盘的现场实测待用户验证。
 
 ### 0.3.54 · 2026-11-30 · 只读分享链接与快照（阶段 5）
 
@@ -38,6 +185,8 @@
 - 2026-11-30 · `readme-server-deploy-docs-and-git-push`：更新根目录 `README.md`、`server/DEPLOYMENT.md` 与 `server/README.md`，补齐云端存储架构、systemd + Python venv / Docker 部署步骤、CLI 账号管理、Cloudflare Tunnel 接入、存量迁移脚本及每日在线备份与恢复演练说明；恢复本地测试库 `server/data/localmark.sqlite3` 避免提交脏数据，整理提交工作区全部改动并推送至 `origin/master`。本轮无插件功能改动，版本保持 `0.3.54`，不重建 `dist`。
 - 2026-11-30 · `cloud-storage-branch-clarification`：用户询问为何没有 `cloud-storage` 分支。核对说明：①文档里的 `cloud-storage` 原先建在 Mac 本机且未推远端，Windows 仓库起始时 `git branch -a` 仅有 `master`；②本轮施工与提交时直接在 `master` 上操作并推至 `origin/master`，漏了先新建并切出 `cloud-storage` 分支。已提供两个处理选项：直接保留在 `master`，或从 `8885b98` 切出并推送 `cloud-storage` 再将 `master` 回退到前一提交。本轮无代码改动，不升版、不构建。
 - 2026-11-30 · `move-commits-to-cloud-storage-branch`：按用户要求从 `8885b98` 创建并切换至 `cloud-storage` 分支推送至 `origin/cloud-storage`，同时将本地与远端 `master` 通过 `--force-with-lease` 回退至本次新增提交之前，保持当前工作区位于 `cloud-storage` 分支（`v0.3.54`）。本轮仅分支整理，无插件功能改动，不升版、不重建 `dist`。
+- 2026-12-01 · `cws-publish-and-extension-share-handoff-design`：解答用户两项问题：①给出将 LocalMark 发布到 Chrome Web Store 的完整流程、隐私政策与 `<all_urls>` / `world: "MAIN"` 权限审核说明、公开/不公开列出（Unlisted）分发策略及后续自动更新步骤；②设计“分享链接按是否安装插件自动分流”的方案：保留同一 `/share/{token}` 链接，无插件用户照常看 `SharePublicView`；有插件用户由扩展接管拉取公开快照后跳至原网页并以只读浮层渲染（不污染接收方本地库），并指出后端 `server/app/services/shares.py` 当前快照需补传 `anchor` 与视频 `videoKey/from/to` 字段，同时保留 `?mode=web` 回退与“保存到我的库”扩展点。核对五处版本源一致为 `0.3.54`；本轮仅方案与发布说明，尚未实现，无插件功能改动，不升版、不构建。
+- 2026-12-01 · `cloud-sync-local-folder-behavior-qa`：核对 `src/background.ts` 回答用户关于开启云端同步后本地 `_WebCollection` 目录未出现新文章（截图中 `v0.3.54` 侧栏显示《后 AI 时代最重要的问题》及“已与云服务器同步”）的疑问。确认当前设计在 `cloudAuth` 存在时 `sync()` 仅执行 `HybridCloudSync` 即返回，不再自动写入本地授权目录（数据保留在云端服务器与浏览器 IndexedDB 缓存），以避免三向双向写冲突；左下角 `目录: _WebColle...` 为此前连接目录的残留显示。提供三种后续可选方向（云端→本地单向镜像、设置页一键导出本地归档、或仅修正云端模式下底栏显示）。核对五处版本源一致为 `0.3.54`；本轮仅只读排查与说明，无插件功能改动，不升版、不构建。
 
 ### 0.3.53 · 2026-11-30 · 修复 MV3 Service Worker `fetch` 非法调用与深色模式云端卡片样式
 

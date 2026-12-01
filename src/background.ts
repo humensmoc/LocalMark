@@ -12,6 +12,7 @@ import {
   PageCommentSchema,
   PageRatingSchema,
   PageCategorySchema,
+  ArticleSnapshotSchema,
   DEFAULT_CATEGORY,
   PAGE_TOOLS,
   pageToolEnabled,
@@ -23,6 +24,7 @@ import { videoPageUrl } from "./video-marks";
 import { captureVideoImage, imagePreview } from "./video-capture";
 import { downloadElementImage } from "./element-image";
 import { DirectoryFiles } from "./files";
+import { safeIsSameEntry, safeQueryPermission } from "./safe-handle";
 import { deletePageData } from "./page-delete";
 import { SyncEngine } from "./sync";
 import { mergeSyncResult } from "./sync-state";
@@ -39,8 +41,16 @@ import {
   enqueueOp,
   HybridCloudSync,
   parseMediaPath,
+  type CloudSyncReport,
   type CloudSyncState,
 } from "./cloud-sync";
+import { mirrorLibraryToLocal } from "./cloud-local-mirror";
+import {
+  buildSharedOverlay,
+  matchesSharedTargetUrl,
+  mergeSharedOverlayIntoLibrary,
+  type SharedOverlay,
+} from "./shared-view";
 import { openSidePanelFromPage } from "./page-bridge";
 import { transcriptRequest } from "./video-transcript";
 import { runFavBulk } from "./fav-bulk-run";
@@ -99,11 +109,124 @@ async function loadMediaBlobForCloud(mediaPath: string): Promise<Blob | null> {
   if (cached) return cached;
   try {
     const root = await db.get<FileSystemDirectoryHandle>("root");
-    if (root && (await root.queryPermission({ mode: "read" })) === "granted") {
+    if (root && (await safeQueryPermission(root, "read")) === "granted") {
       return await new DirectoryFiles(root).readBlob(mediaPath);
     }
   } catch {}
   return null;
+}
+async function loadMediaBlobForLocalMirror(cloudAuth: CloudAuth, mediaPath: string): Promise<Blob | null> {
+  const cached = await db.get<Blob>(`cloud:media:${mediaPath}`);
+  if (cached) return cached;
+  const parsed = parseMediaPath(mediaPath);
+  if (!parsed) return null;
+  const blob = await new RemoteApiStore(cloudAuth).downloadMedia(parsed.pageId, parsed.imageId);
+  if (blob) await db.set(`cloud:media:${mediaPath}`, blob);
+  return blob;
+}
+function recordCloudReportIntoLocalState(state: CloudSyncState, report: CloudSyncReport): void {
+  const pendingDeletes = new Set(state.localPendingDeletes ?? []);
+  for (const id of report.deletedPageIds) pendingDeletes.add(id);
+  for (const id of report.touchedPageIds) pendingDeletes.delete(id);
+  state.localPendingDeletes = [...pendingDeletes];
+}
+async function mirrorCloudDeltaToLocal(
+  lib: Library,
+  state: CloudSyncState,
+  cloudAuth: CloudAuth,
+  root: FileSystemDirectoryHandle,
+  options: {
+    forceCheckAllIfUninitialized: boolean;
+    extraTouchedIds?: ReadonlySet<string>;
+    forceTaxonomy?: boolean;
+  },
+) {
+  const mirroredMap = (state.localMirroredPageRevisions ??= {});
+  const pendingDeletes = new Set(state.localPendingDeletes ?? []);
+  const isInitialBaseline = Object.keys(mirroredMap).length === 0;
+
+  let pageIds: Set<string> | undefined;
+  if (isInitialBaseline && options.forceCheckAllIfUninitialized) {
+    pageIds = undefined;
+  } else {
+    pageIds = new Set<string>(options.extraTouchedIds ?? []);
+    if (!isInitialBaseline) {
+      for (const id of Object.keys(lib.entries)) {
+        const rev = state.pageRevisions[id] ?? 1;
+        if (mirroredMap[id] !== rev) pageIds.add(id);
+      }
+    }
+  }
+
+  const includeTaxonomy =
+    Boolean(options.forceTaxonomy) ||
+    (isInitialBaseline && options.forceCheckAllIfUninitialized) ||
+    (state.localMirroredTaxonomyRevision !== undefined &&
+      state.localMirroredTaxonomyRevision !== state.taxonomyRevision);
+
+  if (pageIds !== undefined && pageIds.size === 0 && pendingDeletes.size === 0 && !includeTaxonomy) {
+    return {
+      writtenPages: 0,
+      skippedPages: Object.keys(lib.entries).length,
+      deletedPages: 0,
+      writtenMarkdown: 0,
+      skippedMarkdown: 0,
+      writtenMedia: 0,
+      taxonomyWritten: false,
+      warnings: [] as string[],
+    };
+  }
+
+  lib.directoryName = root.name || "已授权目录";
+  const result = await mirrorLibraryToLocal(lib, new DirectoryFiles(root), {
+    pageIds,
+    deletedPageIds: pendingDeletes,
+    includeTaxonomy,
+    skipIfSameUpdatedAt: isInitialBaseline && options.forceCheckAllIfUninitialized,
+    scanAliases: pendingDeletes.size > 0,
+    concurrency: 12,
+    loadMediaBlob: (mediaPath) => loadMediaBlobForLocalMirror(cloudAuth, mediaPath),
+    onPageMirrored: (id) => {
+      mirroredMap[id] = state.pageRevisions[id] ?? 1;
+    },
+    onPageDeleted: (id) => {
+      pendingDeletes.delete(id);
+      delete mirroredMap[id];
+    },
+  });
+  state.localPendingDeletes = [...pendingDeletes];
+  if (includeTaxonomy && !result.warnings.some((w) => w.startsWith("分类标签写入失败"))) {
+    state.localMirroredTaxonomyRevision = state.taxonomyRevision;
+  }
+  return result;
+}
+async function mirrorCloudReportToLocal(
+  lib: Library,
+  state: CloudSyncState,
+  cloudAuth: CloudAuth,
+  report: CloudSyncReport,
+): Promise<{ ok: boolean; reason?: string }> {
+  const root = await db.get<FileSystemDirectoryHandle>("root");
+  if (!root) return { ok: false, reason: "尚未连接本地文件夹" };
+  const perm = await safeQueryPermission(root, "readwrite");
+  if (perm !== "granted") {
+    return {
+      ok: false,
+      reason:
+        perm === "stale"
+          ? "本地文件夹连接已失效，请在设置中重新选择文件夹"
+          : "本地文件夹权限已失效，请在设置中重新授权",
+    };
+  }
+  const result = await mirrorCloudDeltaToLocal(lib, state, cloudAuth, root, {
+    forceCheckAllIfUninitialized: false,
+    extraTouchedIds: report.touchedPageIds,
+    forceTaxonomy: report.taxonomyChanged,
+  });
+  if (result.warnings.length) {
+    return { ok: false, reason: result.warnings[0] };
+  }
+  return { ok: true };
 }
 async function sync(ids?: ReadonlySet<string>, resolution?: { pageId?: string; choice: "local" | "disk" }) {
   const before = await serial(library);
@@ -117,11 +240,39 @@ async function sync(ids?: ReadonlySet<string>, resolution?: { pageId?: string; c
     const state = await loadCloudState();
     const engine = new HybridCloudSync(new RemoteApiStore(cloudAuth), loadMediaBlobForCloud);
     try {
+      let report: CloudSyncReport;
       if (resolution) {
-        if (resolution.pageId) await engine.resolvePageConflict(lib, state, resolution.pageId, resolution.choice);
-        else await engine.resolveTaxonomyConflict(lib, state, resolution.choice);
+        report = { touchedPageIds: new Set(), deletedPageIds: new Set(), taxonomyChanged: false };
+        if (resolution.pageId) {
+          await engine.resolvePageConflict(lib, state, resolution.pageId, resolution.choice);
+          if (lib.entries[resolution.pageId]) report.touchedPageIds.add(resolution.pageId);
+          else report.deletedPageIds.add(resolution.pageId);
+        } else {
+          await engine.resolveTaxonomyConflict(lib, state, resolution.choice);
+          report.taxonomyChanged = true;
+        }
       } else {
-        await engine.syncAll(lib, state);
+        report = await engine.syncAll(lib, state);
+      }
+      recordCloudReportIntoLocalState(state, report);
+      if (
+        lib.cloudMirrorLocal === true &&
+        (report.touchedPageIds.size > 0 ||
+          report.deletedPageIds.size > 0 ||
+          report.taxonomyChanged ||
+          (state.localPendingDeletes?.length ?? 0) > 0)
+      ) {
+        try {
+          const mirrorOutcome = await mirrorCloudReportToLocal(lib, state, cloudAuth, report);
+          if (mirrorOutcome.ok && lib.status === "已与云端服务器同步") {
+            lib.status = "已与云端同步并保存到本地";
+          } else if (!mirrorOutcome.ok && mirrorOutcome.reason) {
+            lib.status = `${lib.status}（本地未写入：${mirrorOutcome.reason}）`;
+          }
+        } catch (mirrorErr) {
+          const msg = mirrorErr instanceof Error ? mirrorErr.message : String(mirrorErr);
+          lib.status = `${lib.status}（本地写入失败：${msg}）`;
+        }
       }
       await saveCloudState(state);
       await persist();
@@ -144,9 +295,13 @@ async function sync(ids?: ReadonlySet<string>, resolution?: { pageId?: string; c
   }
   try {
     lib.directoryName = root.name || "已授权目录";
-    if ((await root.queryPermission({ mode: "readwrite" })) !== "granted") {
+    const perm = await safeQueryPermission(root, "readwrite");
+    if (perm !== "granted") {
       if (resolution) throw Error("请先在设置中连接并授权文件夹");
-      lib.status = "文件夹权限已失效；已暂存浏览器，请在设置中重新授权";
+      lib.status =
+        perm === "stale"
+          ? "旧文件夹连接已失效；已暂存浏览器，请在设置中重新选择文件夹"
+          : "文件夹权限已失效；已暂存浏览器，请在设置中重新授权";
       await persist();
       return;
     }
@@ -281,7 +436,7 @@ function isLibraryUI(sender: chrome.runtime.MessageSender) {
 }
 async function videoRoot(mode: "read" | "readwrite") {
   const root = await db.get<FileSystemDirectoryHandle>("root");
-  if (!root || await root.queryPermission({ mode }) !== "granted")
+  if (!root || (await safeQueryPermission(root, mode)) !== "granted")
     throw Error("请先在设置中连接并授权 LocalMark 资料文件夹。");
   return new DirectoryFiles(root);
 }
@@ -454,6 +609,15 @@ async function handle(m: Request, sender: chrome.runtime.MessageSender, image?: 
     await db.set("library", lib);
     return lib;
   }
+  if (m.type === "cloud-mirror-local") {
+    if (!sender.url?.startsWith(chrome.runtime.getURL("settings.html")))
+      throw Error("请在设置中修改云端同步本地备份开关。");
+    if (typeof m.enabled !== "boolean") throw Error("开关值无效。");
+    lib.cloudMirrorLocal = m.enabled;
+    await db.set("library", lib);
+    void notify().catch(() => {});
+    return lib;
+  }
   if (m.type === "taxonomy" || m.type === "bulk-taxonomy") {
     if (sender.url !== chrome.runtime.getURL("dashboard.html")) throw Error("请在仪表盘管理分类和标签。");
     const next = structuredClone(lib);
@@ -475,7 +639,9 @@ async function handle(m: Request, sender: chrome.runtime.MessageSender, image?: 
     const next = await db.get<FileSystemDirectoryHandle>("pendingRoot"),
       old = await db.get<FileSystemDirectoryHandle>("root");
     if (!next) throw Error("请重新选择文件夹");
-    if (old && !(await next.isSameEntry(old))) {
+    const sameEntry = await safeIsSameEntry(next, old);
+    lib.directoryName = next.name || "已授权目录";
+    if (old && !sameEntry) {
       delete lib.taxonomyBase;
       delete lib.taxonomyIssue;
       lib.taxonomyDirty = true;
@@ -486,13 +652,18 @@ async function handle(m: Request, sender: chrome.runtime.MessageSender, image?: 
         e.mdDirty = true;
         delete e.issue;
       }
-      await db.set("library", lib);
+      const cloudState = await loadCloudState();
+      cloudState.localMirroredPageRevisions = {};
+      delete cloudState.localMirroredTaxonomyRevision;
+      cloudState.localPendingDeletes = [];
+      await saveCloudState(cloudState);
     }
+    await db.set("library", lib);
     await db.set("root", next);
     return lib;
   }
   let changedId: string;
-  if (m.type === "save" || m.type === "page-tag" || m.type === "page-comment" || m.type === "page-category" || m.type === "page-title" || m.type === "page-rating") {
+  if (m.type === "save" || m.type === "page-tag" || m.type === "page-comment" || m.type === "page-article" || m.type === "page-category" || m.type === "page-title" || m.type === "page-rating") {
     const dashboard = sender.url === chrome.runtime.getURL("dashboard.html");
     const url = canonicalUrl(m.url);
     if (!/^https?:\/\//.test(url)) throw Error("仅支持 HTTP/HTTPS 网页");
@@ -566,6 +737,10 @@ async function handle(m: Request, sender: chrome.runtime.MessageSender, image?: 
       e.page.comment = PageCommentSchema.parse(m.comment);
       e.page.updatedAt = now;
       e.dirty = e.mdDirty = true;
+    } else if (m.type === "page-article") {
+      e.page.article = ArticleSnapshotSchema.parse(m.article);
+      e.page.updatedAt = now;
+      e.dirty = true;
     } else if (m.type === "page-tag") {
       if (lib.taxonomyIssue) throw Error(lib.taxonomyIssue);
       if (m.expectedTaxonomy && m.expectedTaxonomy !== taxonomyToken(lib)) throw Error("标签已改变，请刷新后重试。");
@@ -753,7 +928,7 @@ async function dispatch(m: Request | ImportRequest, sender: chrome.runtime.Messa
     return serialFiles(async () => {
       const root = await db.get<FileSystemDirectoryHandle>("root");
       if (!root) throw Error("请先在设置中连接本地文件夹，再导入 JSON。");
-      if (await root.queryPermission({ mode: "readwrite" }) !== "granted")
+      if ((await safeQueryPermission(root, "readwrite")) !== "granted")
         throw Error("当前目录没有读写权限，请先在设置中重新授权，再导入 JSON。");
       await sync();
       const result = await serial(async () => {
@@ -792,13 +967,16 @@ async function dispatch(m: Request | ImportRequest, sender: chrome.runtime.Messa
   if (m.type === "directory-connected" || m.type === "auto-generate-markdown" || m.type === "resolve" ||
       m.type === "resolve-taxonomy" ||
       (m.type === "snapshot" && m.refresh)) {
-    return serialFiles(async () => {
-      // Serialize the setting with file writes so an older writer cannot run after it takes effect.
-      if (m.type === "directory-connected" || m.type === "auto-generate-markdown") await serial(() => handle(m, sender));
-      await sync(undefined, m.type === "resolve" || m.type === "resolve-taxonomy" ? m : undefined);
-      await notify();
-      return serial(library);
-    });
+    return (async () => {
+      const runner = (await loadCloudAuth()) ? serialCloud : serialFiles;
+      return runner(async () => {
+        // Serialize the setting with file writes so an older writer cannot run after it takes effect.
+        if (m.type === "directory-connected" || m.type === "auto-generate-markdown") await serial(() => handle(m, sender));
+        await sync(undefined, m.type === "resolve" || m.type === "resolve-taxonomy" ? m : undefined);
+        await notify();
+        return serial(library);
+      });
+    })();
   }
   // Keep dashboard compare-before-edit behavior for fields with expected versions.
   // Tags are set operations and can be saved immediately; the writer checks disk conflicts.
@@ -812,6 +990,111 @@ async function dispatch(m: Request | ImportRequest, sender: chrome.runtime.Messa
   }
   return serial(() => handle(m, sender));
 }
+const ACTIVE_SHARES_KEY = "localmark:activeShares";
+const activeSharesFallback = new Map<number, SharedOverlay>();
+
+async function readActiveShares(): Promise<Record<string, SharedOverlay>> {
+  try {
+    if (chrome.storage?.session) {
+      const res = await chrome.storage.session.get(ACTIVE_SHARES_KEY);
+      const map = res[ACTIVE_SHARES_KEY];
+      if (map && typeof map === "object") return map as Record<string, SharedOverlay>;
+      return {};
+    }
+  } catch {}
+  return Object.fromEntries([...activeSharesFallback.entries()].map(([k, v]) => [String(k), v]));
+}
+
+async function writeActiveShares(map: Record<string, SharedOverlay>): Promise<void> {
+  try {
+    if (chrome.storage?.session) {
+      await chrome.storage.session.set({ [ACTIVE_SHARES_KEY]: map });
+      return;
+    }
+  } catch {}
+  activeSharesFallback.clear();
+  for (const [k, v] of Object.entries(map)) {
+    activeSharesFallback.set(Number(k), v);
+  }
+}
+
+async function setActiveShareForTab(tabId: number, overlay: SharedOverlay | null): Promise<void> {
+  const map = await readActiveShares();
+  if (overlay) map[String(tabId)] = overlay;
+  else delete map[String(tabId)];
+  await writeActiveShares(map);
+}
+
+async function getActiveShareForTab(tabId: number): Promise<SharedOverlay | null> {
+  const map = await readActiveShares();
+  return map[String(tabId)] ?? null;
+}
+
+chrome.tabs?.onRemoved?.addListener((tabId) => {
+  void setActiveShareForTab(tabId, null).catch(() => {});
+});
+
+async function fetchPublicShare(origin: string, token: string): Promise<SharedOverlay> {
+  const cleanOrigin = origin.replace(/\/+$/, "");
+  if (!/^https?:\/\/[^/\s]+$/i.test(cleanOrigin)) {
+    throw Error("分享来源地址无效。");
+  }
+  if (!token || token.length > 200) {
+    throw Error("分享链接参数无效。");
+  }
+  const resp = await globalThis.fetch(`${cleanOrigin}/api/shares/${encodeURIComponent(token)}`, {
+    method: "GET",
+    headers: { Accept: "application/json" },
+    signal: AbortSignal.timeout(15_000),
+  });
+  const body = (await resp.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!resp.ok) {
+    throw Error(typeof body.error === "string" ? body.error : `读取分享失败（HTTP ${resp.status}）`);
+  }
+  return buildSharedOverlay(cleanOrigin, token, body);
+}
+
+async function downloadSharedImages(
+  overlay: SharedOverlay,
+  targetPageId: string,
+): Promise<{
+  imagePathsByUrl: Map<string, { id: string; path: string }>;
+  blobsByPath: Map<string, Blob>;
+}> {
+  const imagePathsByUrl = new Map<string, { id: string; path: string }>();
+  const blobsByPath = new Map<string, Blob>();
+  const urls = new Set<string>();
+  for (const ann of overlay.annotations) {
+    if (ann.imageUrl && ann.anchor?.kind === "element" && ann.anchor.tag === "img") {
+      urls.add(ann.imageUrl);
+    }
+  }
+  for (const vm of overlay.videoMarks) {
+    if (vm.imageUrl && vm.kind === "screenshot") {
+      urls.add(vm.imageUrl);
+    }
+  }
+  for (const rawUrl of urls) {
+    try {
+      const fullUrl = rawUrl.startsWith("http")
+        ? rawUrl
+        : `${overlay.origin}${rawUrl.startsWith("/") ? "" : "/"}${rawUrl}`;
+      const resp = await globalThis.fetch(fullUrl, {
+        method: "GET",
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (!resp.ok) continue;
+      const blob = await resp.blob();
+      if (!blob.size) continue;
+      const imageId = crypto.randomUUID();
+      const path = `media/${targetPageId}/${imageId}.png`;
+      imagePathsByUrl.set(rawUrl, { id: imageId, path });
+      blobsByPath.set(path, blob);
+    } catch {}
+  }
+  return { imagePathsByUrl, blobsByPath };
+}
+
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
   if (["changed", "page-updated"].includes(message?.type)) return false;
   // A liveness check must never enter the storage/filesystem queue.
@@ -886,6 +1169,102 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     }).then(data => reply({ ok: true, data }), error => reply({ ok: false, error: error instanceof Error ? error.message : String(error) }));
     return true;
   }
+  if (message?.type === "cloud-sync-to-local") {
+    void serialCloud(async () => {
+      if (sender.id !== chrome.runtime.id) throw Error("来源不受信任");
+      const auth = await loadCloudAuth();
+      if (!auth) throw Error("请先登录云端账号。");
+      const root = await db.get<FileSystemDirectoryHandle>("root");
+      if (!root) throw Error("请先在下方「连接你的本地文件夹」选择目录。");
+      if ((await safeQueryPermission(root, "readwrite")) !== "granted") {
+        throw Error("本地文件夹未获得读写权限，请重新授权后再试。");
+      }
+      await sync();
+      const state = await loadCloudState();
+      const before = await serial(library);
+      const lib = structuredClone(before);
+      const mirror = await mirrorCloudDeltaToLocal(lib, state, auth, root, {
+        forceCheckAllIfUninitialized: true,
+      });
+      await saveCloudState(state);
+      lib.directoryName = root.name || "已授权目录";
+      lib.status = mirror.warnings.length
+        ? `已将云端增量同步到本地（有 ${mirror.warnings.length} 条提示）`
+        : "已将云端增量同步到本地文件夹";
+      await serial(async () => {
+        const latest = mergeSyncResult(await library(), before, lib);
+        await db.set("library", latest);
+      });
+      await notify();
+      const latest = await serial(library);
+      return { auth, state, library: latest, mirror };
+    }).then(data => reply({ ok: true, data }), error => reply({ ok: false, error: error instanceof Error ? error.message : String(error) }));
+    return true;
+  }
+  if (message?.type === "share-open") {
+    void (async () => {
+      const tabId = sender.tab?.id;
+      if (sender.id !== chrome.runtime.id || tabId === undefined) throw Error("请求无效。");
+      const overlay = await fetchPublicShare(String(message.origin || ""), String(message.token || ""));
+      await setActiveShareForTab(tabId, overlay);
+      return { url: overlay.url, overlay };
+    })().then(data => reply({ ok: true, data }), error => reply({ ok: false, error: error instanceof Error ? error.message : String(error) }));
+    return true;
+  }
+  if (message?.type === "share-get-active") {
+    void (async () => {
+      const tabId = sender.tab?.id;
+      if (sender.id !== chrome.runtime.id || tabId === undefined) return null;
+      const overlay = await getActiveShareForTab(tabId);
+      if (!overlay) return null;
+      const currentHref = typeof message.url === "string" ? message.url : sender.tab?.url || "";
+      return matchesSharedTargetUrl(currentHref, overlay) ? overlay : null;
+    })().then(data => reply({ ok: true, data }), error => reply({ ok: false, error: error instanceof Error ? error.message : String(error) }));
+    return true;
+  }
+  if (message?.type === "share-dismiss") {
+    void (async () => {
+      const tabId = sender.tab?.id;
+      if (sender.id !== chrome.runtime.id || tabId === undefined) return { ok: true };
+      await setActiveShareForTab(tabId, null);
+      return { ok: true };
+    })().then(data => reply({ ok: true, data }), error => reply({ ok: false, error: error instanceof Error ? error.message : String(error) }));
+    return true;
+  }
+  if (message?.type === "share-import") {
+    void (async () => {
+      const tabId = sender.tab?.id;
+      if (sender.id !== chrome.runtime.id || tabId === undefined) throw Error("请求无效。");
+      const overlay = await getActiveShareForTab(tabId);
+      if (!overlay) throw Error("当前没有可保存的分享内容。");
+      const targetId = await pageId(canonicalUrl(overlay.url));
+      const { imagePathsByUrl, blobsByPath } = await downloadSharedImages(overlay, targetId);
+      for (const [mediaPath, blob] of blobsByPath.entries()) {
+        await db.set(`cloud:media:${mediaPath}`, blob);
+      }
+      try {
+        const root = await db.get<FileSystemDirectoryHandle>("root");
+        if (root && (await safeQueryPermission(root, "readwrite")) === "granted") {
+          const files = new DirectoryFiles(root);
+          for (const [mediaPath, blob] of blobsByPath.entries()) {
+            await files.writeBlob(mediaPath, blob);
+          }
+        }
+      } catch {}
+      const summary = await serial(async () => {
+        const lib = await library();
+        const res = await mergeSharedOverlayIntoLibrary(lib, overlay, { imagePathsByUrl });
+        lib.status = "已将分享内容保存到我的库";
+        await db.set("library", lib);
+        return res;
+      });
+      await setActiveShareForTab(tabId, null);
+      scheduleSync(summary.pageId);
+      void notify().catch(() => {});
+      return summary;
+    })().then(data => reply({ ok: true, data }), error => reply({ ok: false, error: error instanceof Error ? error.message : String(error) }));
+    return true;
+  }
   if (message?.type === "cloud-share-page") {
     void serialCloud(async () => {
       if (sender.id !== chrome.runtime.id || typeof message.pageId !== "string") throw Error("请求无效。");
@@ -921,7 +1300,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
       let image: Blob | null = null;
       try {
         const root = await db.get<FileSystemDirectoryHandle>("root");
-        if (root && (await root.queryPermission({ mode: "read" })) === "granted") {
+        if (root && (await safeQueryPermission(root, "read")) === "granted") {
           image = await new DirectoryFiles(root).readBlob(path);
         }
       } catch {}

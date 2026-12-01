@@ -1,6 +1,12 @@
 import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import * as db from "./db";
+import {
+  safeIsSameEntry,
+  safeQueryPermission,
+  safeRequestPermission,
+  type SafePermissionState,
+} from "./safe-handle";
 import { emptyLibrary, PAGE_TOOLS, pageToolEnabled, type Entry, type Library } from "./model";
 import { request } from "./protocol";
 import { Icon } from "./Icon";
@@ -8,6 +14,15 @@ import { TranscriptSettings } from "./TranscriptSettings";
 import { HighlightSettings } from "./HighlightSettings";
 import { CloudSettings } from "./CloudSettings";
 import "./settings.css";
+function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(message)), ms);
+    promise.then(
+      (value) => { clearTimeout(timer); resolve(value); },
+      (err) => { clearTimeout(timer); reject(err); },
+    );
+  });
+}
 function Settings() {
   const [lib, setLib] = useState<Library>(emptyLibrary()),
     [error, setError] = useState(""),
@@ -16,6 +31,7 @@ function Settings() {
     [directoryReady, setDirectoryReady] = useState(false),
     [preview, setPreview] = useState<Entry | null>(null);
   const directory = useRef<FileSystemDirectoryHandle | undefined>(undefined);
+  const directoryPermission = useRef<SafePermissionState | null>(null);
   async function run(fn: () => Promise<Library>) {
     setBusy(true);
     setError("");
@@ -34,11 +50,19 @@ function Settings() {
     // Load the handle before the user clicks so permission is requested during that gesture.
     void db
       .get<FileSystemDirectoryHandle>("root")
-      .then((root) => {
-        directory.current = root;
+      .then(async (root) => {
+        if (root) {
+          const perm = await safeQueryPermission(root, "readwrite");
+          directoryPermission.current = perm;
+          // If Chromium's Mojo pipe for the stored handle died after extension reloads, drop the stale ref.
+          directory.current = perm === "stale" ? undefined : root;
+        }
         setDirectoryReady(true);
       })
-      .catch((e) => setError(String(e)));
+      .catch((e) => {
+        setDirectoryReady(true);
+        setError(String(e));
+      });
     // Show cached library immediately so directory & stats don't appear empty while a refresh runs.
     void request({ type: "snapshot" })
       .then(setLib)
@@ -53,25 +77,65 @@ function Settings() {
     chrome.runtime.onMessage.addListener(listener);
     return () => chrome.runtime.onMessage.removeListener(listener);
   }, []);
+  async function maybeUseChildCollectionFolder(
+    picked: FileSystemDirectoryHandle,
+  ): Promise<FileSystemDirectoryHandle> {
+    if (picked.name === "_WebCollection") return picked;
+    try {
+      const child = await picked.getDirectoryHandle("_WebCollection", { create: false });
+      if (
+        window.confirm(
+          `检测到你选择的是上级目录「${picked.name}」，其中已存在「_WebCollection」子文件夹。是否直接使用「_WebCollection」作为摘录目录（避免在「${picked.name}」根目录生成 data/ 和 media/）？`,
+        )
+      ) {
+        return child;
+      }
+    } catch {
+      // No _WebCollection child folder; keep the user's selection as-is.
+    }
+    return picked;
+  }
+  async function persistConnectedRoot(root: FileSystemDirectoryHandle) {
+    await db.set("pendingRoot", root);
+    try {
+      const next = await withTimeout(
+        request({ type: "directory-connected" }),
+        5000,
+        "后台连接超时",
+      );
+      setLib(next);
+    } catch {
+      // Fallback: persist root directly so a busy background queue never blocks replacing a stale handle.
+      await db.set("root", root);
+    }
+    directory.current = root;
+    directoryPermission.current = "granted";
+    setDirectoryReady(true);
+  }
   async function pick() {
     try {
-      const root = await window.showDirectoryPicker({
+      const picked = await window.showDirectoryPicker({
         mode: "readwrite",
         id: "web-clipper-root",
       });
+      const root = await maybeUseChildCollectionFolder(picked);
       const old = await db.get<FileSystemDirectoryHandle>("root");
+      const sameEntry = await safeIsSameEntry(root, old);
       if (
         old &&
-        !(await root.isSameEntry(old)) &&
+        !sameEntry &&
         !window.confirm(
           "切换文件夹会把浏览器中的摘录合并到新目录；同页数据冲突时由你选择版本。旧目录保持原样。是否继续？",
         )
       )
         return;
-      await db.set("pendingRoot", root);
-      await run(() => request({ type: "directory-connected" }));
-      directory.current = root;
-      setDirectoryReady(true);
+      setBusy(true);
+      setError("");
+      try {
+        await persistConnectedRoot(root);
+      } finally {
+        setBusy(false);
+      }
     } catch (e) {
       if (!(e instanceof DOMException && e.name === "AbortError"))
         setError(String(e));
@@ -84,14 +148,57 @@ function Settings() {
       return;
     }
     try {
-      const result = await root.requestPermission({ mode: "readwrite" });
+      const result = await safeRequestPermission(root, "readwrite");
+      if (result === "stale") {
+        directory.current = undefined;
+        directoryPermission.current = "stale";
+        await pick();
+        return;
+      }
       if (result !== "granted") {
         setError("未获得文件夹读写权限；浏览器暂存内容仍保留。");
         return;
       }
+      directoryPermission.current = "granted";
       await run(() => request({ type: "snapshot", refresh: true }));
     } catch (e) {
       setError(String(e));
+    }
+  }
+  async function ensureLocalDirectory(
+    promptIfMissing: boolean,
+    forcePick = false,
+    onPicked?: (name: string) => void,
+  ): Promise<FileSystemDirectoryHandle | null> {
+    const existing = directory.current;
+    if (existing && !forcePick) {
+      if (directoryPermission.current === "granted") {
+        return existing;
+      }
+      // Call requestPermission directly inside the user gesture; guard against Chromium hanging without showing a prompt.
+      const result = await safeRequestPermission(existing, "readwrite");
+      directoryPermission.current = result;
+      if (result === "stale") {
+        directory.current = undefined;
+        throw new Error(
+          "旧文件夹连接已失效（扩展重载导致旧句柄断开）。请点击下方「重新选择文件夹并同步」重新选中一次 _WebCollection 目录。",
+        );
+      }
+      return result === "granted" ? existing : null;
+    }
+    if (!promptIfMissing && !forcePick) return null;
+    try {
+      const picked = await window.showDirectoryPicker({
+        mode: "readwrite",
+        id: "web-clipper-root",
+      });
+      const root = await maybeUseChildCollectionFolder(picked);
+      onPicked?.(root.name || "本地文件夹");
+      await persistConnectedRoot(root);
+      return root;
+    } catch (e) {
+      if (e instanceof DOMException && e.name === "AbortError") return null;
+      throw e;
     }
   }
   const entries = Object.values(lib.entries),
@@ -153,7 +260,11 @@ function Settings() {
       </section>
       <TranscriptSettings />
       <HighlightSettings lib={lib} saved={setLib} />
-      <CloudSettings onLibraryUpdated={setLib} />
+      <CloudSettings
+        lib={lib}
+        onLibraryUpdated={setLib}
+        ensureLocalDirectory={ensureLocalDirectory}
+      />
       <section>
         <h2>连接你的本地文件夹</h2>
         <p>

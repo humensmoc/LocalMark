@@ -47,6 +47,7 @@ function App({ windowId, initial }: { windowId: number; initial: Drafts }) {
     [filter, setFilter] = useState<TagFilter>({ category: "", tags: [] }),
     [commentDrafts, setCommentDrafts] = useState(initial.comments),
     [titleDrafts, setTitleDrafts] = useState(initial.titles),
+    [articleBusy, setArticleBusy] = useState(false),
     [toast, setToast] = useState("");
   const rawUrl = page?.url ?? "";
   const url = rawUrl && videoTarget(rawUrl) ? videoPageUrl(videoTarget(rawUrl)!) : rawUrl;
@@ -216,6 +217,37 @@ function App({ windowId, initial }: { windowId: number; initial: Drafts }) {
       if (!reply?.ok) throw Error(reply?.error ?? "网页未连接，请刷新网页。");
     } catch (e) {
       tell(String(e));
+    }
+  }
+  async function saveArticle() {
+    const id = activeTab.current;
+    if (!id || !page || articleBusy) return;
+    setArticleBusy(true);
+    try {
+      const [target] = await chrome.tabs.query({ active: true, windowId });
+      if (target?.id !== id || canonicalUrl(target.url ?? "") !== rawUrl)
+        throw Error("页面已切换，请稍后重试。");
+      const reply = await chrome.tabs.sendMessage(
+        id,
+        { type: "capture-article", url: rawUrl },
+        { frameId: 0 },
+      );
+      if (!reply?.ok || !reply.article)
+        throw Error(reply?.error ?? "未能提取当前页面正文，请刷新网页后重试。");
+      const next = await request({
+        type: "page-article",
+        url,
+        title: current?.title ?? page.title ?? "",
+        favicon: page.favicon ?? "",
+        article: reply.article,
+      });
+      setLib(next);
+      const count = reply.article.annotationCount ?? 0;
+      tell(count > 0 ? `已保存全文（含 ${count} 条标注）；${next.status}` : `已保存全文；${next.status}`);
+    } catch (e) {
+      tell(e instanceof Error ? e.message : String(e));
+    } finally {
+      setArticleBusy(false);
     }
   }
   async function remove(p: Page, m: Mark) {
@@ -515,8 +547,21 @@ function App({ windowId, initial }: { windowId: number; initial: Drafts }) {
                 />
                 <div className="url">{url}</div>
                 <PageMetadataLocation key={`metadata:${url}`} pageId={current?.id} library={lib} tell={tell} onDeleted={setLib} />
-                {current && (current.annotations.length > 0 || (current.videoMarks?.length ?? 0) > 0) && (
-                  <div className="row tools wrap" style={{ marginTop: 4 }}>
+                <div className="row tools wrap" style={{ marginTop: 4 }}>
+                  <button
+                    type="button"
+                    disabled={articleBusy}
+                    title={
+                      current?.article
+                        ? `已保存全文（${new Date(current.article.savedAt).toLocaleString("zh-CN")}），点击重新抓取并合入最新标注`
+                        : "手动抓取当前网页正文与已有标注为 Markdown，供手机端离线阅读"
+                    }
+                    onClick={() => void saveArticle()}
+                  >
+                    <Icon name="page" size={14} />
+                    {articleBusy ? "保存全文中…" : current?.article ? "更新全文" : "保存全文"}
+                  </button>
+                  {current && (current.annotations.length > 0 || (current.videoMarks?.length ?? 0) > 0) && (
                     <button
                       type="button"
                       title="生成只读分享链接并复制到剪贴板"
@@ -539,8 +584,8 @@ function App({ windowId, initial }: { windowId: number; initial: Drafts }) {
                       <Icon name="link" size={14} />
                       分享此页
                     </button>
-                  </div>
-                )}
+                  )}
+                </div>
                 <PageRating
                   key={`rating:${url}`}
                   rating={current?.rating}

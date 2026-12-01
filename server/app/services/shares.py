@@ -80,6 +80,8 @@ class ShareService:
                 "note": str(ann.get("note") or ""),
                 "color": str(ann.get("color") or "yellow"),
             }
+            if isinstance(ann.get("anchor"), dict):
+                item["anchor"] = ann["anchor"]
             if img_id:
                 item["imageId"] = img_id
             sanitized_annotations.append(item)
@@ -102,6 +104,14 @@ class ShareService:
                 "note": str(vm.get("note") or ""),
                 "color": str(vm.get("color") or "yellow"),
             }
+            if isinstance(vm.get("videoKey"), str) and vm["videoKey"]:
+                vitem["videoKey"] = vm["videoKey"]
+            if isinstance(vm.get("trackId"), str) and vm["trackId"]:
+                vitem["trackId"] = vm["trackId"]
+            if isinstance(vm.get("from"), dict):
+                vitem["from"] = vm["from"]
+            if isinstance(vm.get("to"), dict):
+                vitem["to"] = vm["to"]
             if img_id:
                 vitem["imageId"] = img_id
             sanitized_video_marks.append(vitem)
@@ -169,6 +179,8 @@ class ShareService:
                 "note": ann.get("note", ""),
                 "color": ann.get("color", "yellow"),
             }
+            if isinstance(ann.get("anchor"), dict):
+                item["anchor"] = ann["anchor"]
             if ann.get("imageId"):
                 item["imageUrl"] = f"/api/shares/{raw_token}/media/{ann['imageId']}"
             annotations.append(item)
@@ -182,6 +194,14 @@ class ShareService:
                 "note": vm.get("note", ""),
                 "color": vm.get("color", "yellow"),
             }
+            if isinstance(vm.get("videoKey"), str) and vm["videoKey"]:
+                vitem["videoKey"] = vm["videoKey"]
+            if isinstance(vm.get("trackId"), str) and vm["trackId"]:
+                vitem["trackId"] = vm["trackId"]
+            if isinstance(vm.get("from"), dict):
+                vitem["from"] = vm["from"]
+            if isinstance(vm.get("to"), dict):
+                vitem["to"] = vm["to"]
             if vm.get("imageId"):
                 vitem["imageUrl"] = f"/api/shares/{raw_token}/media/{vm['imageId']}"
             video_marks.append(vitem)

@@ -1,4 +1,4 @@
-import type { Page, Taxonomy } from "../../src/model";
+import type { MarkAnchor, Page, Taxonomy, VideoCueRef } from "../../src/model";
 
 export type UserInfo = {
   id: number;
@@ -50,12 +50,17 @@ export type PublicShareAnnotation = {
   text: string;
   note: string;
   color: string;
+  anchor?: MarkAnchor;
   imageUrl?: string;
 };
 
 export type PublicShareVideoMark = {
   kind: string;
   time: number;
+  videoKey?: string;
+  trackId?: string;
+  from?: VideoCueRef;
+  to?: VideoCueRef;
   text: string;
   note: string;
   color: string;

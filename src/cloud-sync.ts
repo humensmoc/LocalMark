@@ -12,6 +12,9 @@ export type CloudSyncState = {
   taxonomyRevision: number;
   pendingOps: PendingOp[];
   uploadedMedia: Record<string, true>;
+  localMirroredPageRevisions?: Record<string, number>;
+  localMirroredTaxonomyRevision?: number;
+  localPendingDeletes?: string[];
   lastSyncedAt?: string;
   lastError?: string;
 };
@@ -23,6 +26,8 @@ export function emptyCloudSyncState(): CloudSyncState {
     taxonomyRevision: 0,
     pendingOps: [],
     uploadedMedia: {},
+    localMirroredPageRevisions: {},
+    localPendingDeletes: [],
   };
 }
 
@@ -98,16 +103,31 @@ export function mergeTaxonomyById(
 
 export type MediaBlobLoader = (mediaPath: string) => Promise<Blob | null>;
 
+export type CloudSyncReport = {
+  touchedPageIds: Set<string>;
+  deletedPageIds: Set<string>;
+  taxonomyChanged: boolean;
+};
+
+function emptySyncReport(): CloudSyncReport {
+  return {
+    touchedPageIds: new Set<string>(),
+    deletedPageIds: new Set<string>(),
+    taxonomyChanged: false,
+  };
+}
+
 export class HybridCloudSync {
   constructor(
     private readonly store: PageStore,
     private readonly loadMediaBlob: MediaBlobLoader,
   ) {}
 
-  async syncAll(lib: Library, state: CloudSyncState): Promise<void> {
+  async syncAll(lib: Library, state: CloudSyncState): Promise<CloudSyncReport> {
     state.lastError = undefined;
+    const report = emptySyncReport();
     // 1. Pull remote incremental changes first so local cache is fresh
-    await this.pullIncremental(lib, state);
+    await this.pullIncremental(lib, state, report);
     // 2. Enqueue any dirty entries / taxonomy not yet in pendingOps
     for (const [id, entry] of Object.entries(lib.entries)) {
       if (entry.dirty && !entry.issue) {
@@ -118,7 +138,7 @@ export class HybridCloudSync {
       enqueueOp(state, { kind: "upsert-taxonomy", queuedAt: Date.now() });
     }
     // 3. Flush Outbox (media first, then page JSON)
-    await this.flushOutbox(lib, state);
+    await this.flushOutbox(lib, state, report);
     state.lastSyncedAt = new Date().toISOString();
     const issueCount = Object.values(lib.entries).filter((e) => e.issue).length;
     lib.status = issueCount
@@ -126,9 +146,14 @@ export class HybridCloudSync {
       : state.pendingOps.length
         ? `云端部分待重试（剩余 ${state.pendingOps.length} 项）`
         : "已与云端服务器同步";
+    return report;
   }
 
-  async pullIncremental(lib: Library, state: CloudSyncState): Promise<void> {
+  async pullIncremental(
+    lib: Library,
+    state: CloudSyncState,
+    report: CloudSyncReport = emptySyncReport(),
+  ): Promise<CloudSyncReport> {
     let since = state.lastSyncSeq;
     let remoteTaxRev = state.taxonomyRevision;
     for (let guard = 0; guard < 100; guard++) {
@@ -148,8 +173,10 @@ export class HybridCloudSync {
               kind: "missing",
               message: "此网页已在云端删除，但本地有未同步修改。请选择接受删除或以本地内容重建。",
             };
-          } else if (local) {
-            delete lib.entries[item.pageId];
+          } else {
+            if (local) delete lib.entries[item.pageId];
+            report.deletedPageIds.add(item.pageId);
+            report.touchedPageIds.delete(item.pageId);
           }
           continue;
         }
@@ -169,6 +196,7 @@ export class HybridCloudSync {
             local.dirty = false;
             local.baseJson = remoteJson;
             delete local.issue;
+            report.touchedPageIds.add(item.pageId);
           }
         } else {
           lib.entries[item.pageId] = {
@@ -178,6 +206,8 @@ export class HybridCloudSync {
             dirty: false,
             mdDirty: false,
           };
+          report.touchedPageIds.add(item.pageId);
+          report.deletedPageIds.delete(item.pageId);
         }
       }
       since = resp.nextSeq;
@@ -203,12 +233,18 @@ export class HybridCloudSync {
           lib.taxonomyBase = JSON.stringify(remoteTax.data, null, 2);
           lib.taxonomyDirty = false;
           delete lib.taxonomyIssue;
+          report.taxonomyChanged = true;
         }
       }
     }
+    return report;
   }
 
-  async flushOutbox(lib: Library, state: CloudSyncState): Promise<void> {
+  async flushOutbox(
+    lib: Library,
+    state: CloudSyncState,
+    report: CloudSyncReport = emptySyncReport(),
+  ): Promise<CloudSyncReport> {
     const remaining: PendingOp[] = [];
     for (const op of state.pendingOps) {
       if (op.kind === "upsert-page") {
@@ -227,6 +263,8 @@ export class HybridCloudSync {
           entry.dirty = false;
           entry.baseJson = JSON.stringify(entry.page, null, 2);
           delete entry.issue;
+          report.touchedPageIds.add(op.pageId);
+          report.deletedPageIds.delete(op.pageId);
         } catch (err) {
           if (err instanceof CloudApiError && err.status === 409) {
             const deleted = Boolean(err.payload.deleted);
@@ -256,9 +294,12 @@ export class HybridCloudSync {
           const res = await this.store.deletePage(op.pageId, knownRev);
           state.pageRevisions[op.pageId] = res.revision;
           if (res.syncSeq > state.lastSyncSeq) state.lastSyncSeq = res.syncSeq;
+          report.deletedPageIds.add(op.pageId);
+          report.touchedPageIds.delete(op.pageId);
         } catch (err) {
           if (err instanceof CloudApiError && err.status === 404) {
             // Already absent on server
+            report.deletedPageIds.add(op.pageId);
           } else if (err instanceof CloudApiError && err.status === 409) {
             // Server has newer version; pull on next cycle
             const serverRev = Number(err.payload.serverRevision ?? 0);
@@ -276,6 +317,7 @@ export class HybridCloudSync {
           lib.taxonomyDirty = false;
           lib.taxonomyBase = JSON.stringify(lib.taxonomy, null, 2);
           delete lib.taxonomyIssue;
+          report.taxonomyChanged = true;
         } catch (err) {
           if (err instanceof CloudApiError && err.status === 409) {
             const serverData = err.payload.serverData as Taxonomy | null | undefined;
@@ -291,6 +333,7 @@ export class HybridCloudSync {
                 lib.taxonomyDirty = false;
                 lib.taxonomyBase = JSON.stringify(merged, null, 2);
                 delete lib.taxonomyIssue;
+                report.taxonomyChanged = true;
                 continue;
               }
             }
@@ -303,6 +346,7 @@ export class HybridCloudSync {
       }
     }
     state.pendingOps = remaining;
+    return report;
   }
 
   async resolvePageConflict(
