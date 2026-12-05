@@ -1,0 +1,79 @@
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, Request
+from pydantic import BaseModel, Field
+
+from app.routes.deps import get_auth_context
+from app.services.auth import AuthContext
+
+router = APIRouter(tags=["asr"])
+
+
+class AsrJobCreateRequest(BaseModel):
+    url: str = Field(min_length=8, max_length=2000)
+    videoKey: str = Field(default="", max_length=500)
+
+
+class SubtitleCueInput(BaseModel):
+    start: float
+    end: float
+    text: str
+
+
+class CleanJobCreateRequest(BaseModel):
+    videoKey: str = Field(default="", max_length=500)
+    title: str = Field(default="", max_length=1000)
+    author: str = Field(default="", max_length=500)
+    description: str = Field(default="", max_length=4000)
+    cues: list[SubtitleCueInput] = Field(min_length=1, max_length=20000)
+    deepseekApiKey: str = Field(min_length=4, max_length=500)
+    deepseekModel: str = Field(default="deepseek-chat", max_length=200)
+    deepseekBaseUrl: str = Field(default="https://api.deepseek.com", max_length=500)
+    force: bool = False
+
+
+@router.post("/api/asr/jobs", status_code=202)
+def create_asr_job(
+    body: AsrJobCreateRequest,
+    request: Request,
+    ctx: AuthContext = Depends(get_auth_context),
+) -> dict:
+    return request.app.state.asr_service.submit_job(ctx.user.id, body.url, body.videoKey)
+
+
+@router.get("/api/asr/jobs/{job_id}")
+def get_asr_job(
+    job_id: str,
+    request: Request,
+    ctx: AuthContext = Depends(get_auth_context),
+) -> dict:
+    return request.app.state.asr_service.get_job(ctx.user.id, job_id)
+
+
+@router.post("/api/asr/clean-jobs", status_code=202)
+def create_clean_job(
+    body: CleanJobCreateRequest,
+    request: Request,
+    ctx: AuthContext = Depends(get_auth_context),
+) -> dict:
+    return request.app.state.video_clean_service.submit_job(
+        user_id=ctx.user.id,
+        video_key=body.videoKey,
+        cues=[c.model_dump() for c in body.cues],
+        title=body.title,
+        author=body.author,
+        description=body.description,
+        api_key=body.deepseekApiKey,
+        model=body.deepseekModel,
+        base_url=body.deepseekBaseUrl,
+        force=body.force,
+    )
+
+
+@router.get("/api/asr/clean-jobs/{job_id}")
+def get_clean_job(
+    job_id: str,
+    request: Request,
+    ctx: AuthContext = Depends(get_auth_context),
+) -> dict:
+    return request.app.state.video_clean_service.get_job(ctx.user.id, job_id)

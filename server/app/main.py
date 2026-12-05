@@ -16,6 +16,7 @@ from app.repositories import (
     SqliteUserRepository,
 )
 from app.routes import (
+    asr_router,
     auth_router,
     health_router,
     media_router,
@@ -25,7 +26,7 @@ from app.routes import (
     taxonomy_router,
 )
 from app.security import SlidingWindowRateLimiter
-from app.services import AuthService, MediaService, PageService, ShareService, TaxonomyService
+from app.services import AsrService, AuthService, MediaService, PageService, ShareService, TaxonomyService, VideoCleanService
 from app.services.auth import ServiceError
 
 
@@ -50,6 +51,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     taxonomy_service = TaxonomyService(taxonomy_repo)
     media_service = MediaService(cfg, media_repo)
     share_service = ShareService(share_repo, page_repo, media_repo)
+    asr_service = AsrService(cfg)
+    video_clean_service = VideoCleanService()
 
     application = FastAPI(title="LocalMark API", version="0.1.0")
     application.state.settings = cfg
@@ -65,6 +68,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.state.taxonomy_service = taxonomy_service
     application.state.media_service = media_service
     application.state.share_service = share_service
+    application.state.asr_service = asr_service
+    application.state.video_clean_service = video_clean_service
 
     if cfg.cors_origins:
         application.add_middleware(
@@ -93,6 +98,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(taxonomy_router)
     application.include_router(media_router)
     application.include_router(shares_router)
+    application.include_router(asr_router)
 
     assets_dir = cfg.static_dir / "assets"
     if assets_dir.is_dir():

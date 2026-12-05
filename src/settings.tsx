@@ -11,6 +11,7 @@ import { emptyLibrary, PAGE_TOOLS, pageToolEnabled, type Entry, type Library } f
 import { request } from "./protocol";
 import { Icon } from "./Icon";
 import { TranscriptSettings } from "./TranscriptSettings";
+import { VideoAiSettingsPanel } from "./VideoAiSettings";
 import { HighlightSettings } from "./HighlightSettings";
 import { CloudSettings } from "./CloudSettings";
 import "./settings.css";
@@ -259,6 +260,7 @@ function Settings() {
         </div>)}
       </section>
       <TranscriptSettings />
+      <VideoAiSettingsPanel />
       <HighlightSettings lib={lib} saved={setLib} />
       <CloudSettings
         lib={lib}

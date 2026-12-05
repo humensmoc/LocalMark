@@ -28,6 +28,11 @@ class Settings:
     login_rate_limit_max: int = 5
     login_rate_limit_window_sec: int = 60
     cors_origins: tuple[str, ...] = ()
+    asr_model_dir: Path = SERVER_ROOT / "data" / "asr-models"
+    asr_idle_unload_sec: int = 300
+    asr_threads: int = 2
+    asr_yt_dlp_bin: str = "yt-dlp"
+    asr_ffmpeg_bin: str = "ffmpeg"
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -42,6 +47,9 @@ class Settings:
         )
         cors_raw = os.environ.get("LOCALMARK_CORS_ORIGINS", "").strip()
         cors_origins = tuple(o.strip() for o in cors_raw.split(",") if o.strip())
+        asr_model_dir = Path(
+            os.environ.get("LOCALMARK_ASR_MODEL_DIR", str(db_path.parent / "asr-models"))
+        )
         return cls(
             db_path=db_path,
             media_dir=media_dir,
@@ -57,4 +65,9 @@ class Settings:
                 os.environ.get("LOCALMARK_LOGIN_RATE_LIMIT_WINDOW_SEC", "60")
             ),
             cors_origins=cors_origins,
+            asr_model_dir=asr_model_dir,
+            asr_idle_unload_sec=int(os.environ.get("LOCALMARK_ASR_IDLE_UNLOAD_SEC", "300")),
+            asr_threads=int(os.environ.get("LOCALMARK_ASR_THREADS", "2")),
+            asr_yt_dlp_bin=os.environ.get("LOCALMARK_ASR_YTDLP_BIN", "yt-dlp"),
+            asr_ffmpeg_bin=os.environ.get("LOCALMARK_ASR_FFMPEG_BIN", "ffmpeg"),
         )

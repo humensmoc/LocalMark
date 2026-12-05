@@ -11,6 +11,9 @@ import {
   type TranscriptItem,
 } from "./transcript-layout";
 
+export const HOVER_SHOW_DELAY_MS = 500;
+export const HOVER_HIDE_DELAY_MS = 140;
+
 type Hover = {
   item: TranscriptItem;
   element: HTMLElement;
@@ -24,6 +27,7 @@ export function TranscriptParagraphs({
   activeMatch,
   seconds,
   current,
+  fullscreen = false,
   marks,
   trackId,
   onSeek,
@@ -36,6 +40,7 @@ export function TranscriptParagraphs({
   activeMatch: number;
   seconds: number;
   current: number;
+  fullscreen?: boolean;
   marks: VideoMark[];
   trackId: string;
   onSeek: (cue: SubtitleCue) => void;
@@ -99,8 +104,23 @@ export function TranscriptParagraphs({
     selecting = useRef(false),
     finishSelection = useRef<((event: MouseEvent) => void) | null>(null);
   const hovered = useRef<Hover | null>(null),
+    pendingHover = useRef<{
+      item: TranscriptItem;
+      element: HTMLElement;
+      x?: number;
+      y?: number;
+    } | null>(null),
+    showTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined),
     timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const keep = () => clearTimeout(timer.current);
+  const cancelShow = () => {
+    clearTimeout(showTimer.current);
+    showTimer.current = undefined;
+    pendingHover.current = null;
+  };
+  const keep = () => {
+    clearTimeout(timer.current);
+    timer.current = undefined;
+  };
   const commentHoverProps = (mark: VideoMark) => ({
     onMouseEnter: () => setHoveredCommentId(mark.id),
     onMouseLeave: () => setHoveredCommentId(id => id === mark.id ? null : id),
@@ -115,13 +135,15 @@ export function TranscriptParagraphs({
     onMarkerSeek(mark.time);
   }
   function hide() {
+    cancelShow();
     keep();
     hovered.current = null;
     setHover(null);
   }
   const leave = () => {
+    cancelShow();
     keep();
-    timer.current = setTimeout(hide, 140);
+    if (hovered.current) timer.current = setTimeout(hide, HOVER_HIDE_DELAY_MS);
   };
   function selected(event: MouseEvent) {
     const node = cuesNode.current;
@@ -170,7 +192,8 @@ export function TranscriptParagraphs({
     x?: number,
     y?: number,
   ) {
-    if (selecting.current) return;
+    if (fullscreen || selecting.current) return;
+    cancelShow();
     keep();
     const container = element.closest(".body")?.getBoundingClientRect();
     const rects = [...element.getClientRects()].filter(
@@ -207,6 +230,30 @@ export function TranscriptParagraphs({
     hovered.current = next;
     setHover(next);
   }
+  function scheduleShow(
+    item: TranscriptItem,
+    element: HTMLElement,
+    x?: number,
+    y?: number,
+  ) {
+    if (fullscreen || selecting.current) return;
+    keep();
+    if (hovered.current) {
+      show(item, element, x, y);
+      return;
+    }
+    const samePending = pendingHover.current?.item === item;
+    pendingHover.current = { item, element, x, y };
+    if (samePending && showTimer.current !== undefined) return;
+    clearTimeout(showTimer.current);
+    showTimer.current = setTimeout(() => {
+      const pending = pendingHover.current;
+      showTimer.current = undefined;
+      pendingHover.current = null;
+      if (!pending || selecting.current || !pending.element.isConnected) return;
+      show(pending.item, pending.element, pending.x, pending.y);
+    }, HOVER_SHOW_DELAY_MS);
+  }
   useEffect(() => {
     if (!hover || !popup.current) return;
     const node = popup.current;
@@ -218,7 +265,7 @@ export function TranscriptParagraphs({
   }, [hover]);
   useEffect(() => {
     hide();
-  }, [items, seconds]);
+  }, [items, seconds, fullscreen]);
   useEffect(() => {
     let frame = 0;
     const moved = () => {
@@ -246,6 +293,7 @@ export function TranscriptParagraphs({
     window.addEventListener("resize", moved);
     document.addEventListener("keydown", escape);
     return () => {
+      cancelShow();
       keep();
       if (finishSelection.current) document.removeEventListener("mouseup", finishSelection.current);
       cancelAnimationFrame(frame);
@@ -275,16 +323,16 @@ export function TranscriptParagraphs({
                       item.cue.text,
                     )}
                   <span
-                    className={`cue${current === item.index ? " active" : ""}${hover?.item === item || annotations.covering.get(item.index)?.some(mark => mark.kind === "subtitle" && mark.id === hoveredCommentId) ? " hovered" : ""}${annotations.covering.has(item.index) ? " annotated" : ""}`}
+                    className={`cue${!fullscreen && current === item.index ? " active" : ""}${!fullscreen && (hover?.item === item || annotations.covering.get(item.index)?.some(mark => mark.kind === "subtitle" && mark.id === hoveredCommentId)) ? " hovered" : ""}${annotations.covering.has(item.index) ? " annotated" : ""}`}
                     style={annotations.covering.has(item.index) ? { "--annotation": colorInfo(annotations.covering.get(item.index)!.at(-1)!.color).hex } as React.CSSProperties : undefined}
                     tabIndex={0}
                     data-start={item.cue.start}
                     data-index={item.index}
                     onMouseEnter={(e) =>
-                      show(item, e.currentTarget, e.clientX, e.clientY)
+                      scheduleShow(item, e.currentTarget, e.clientX, e.clientY)
                     }
                     onMouseMove={(e) =>
-                      show(item, e.currentTarget, e.clientX, e.clientY)
+                      scheduleShow(item, e.currentTarget, e.clientX, e.clientY)
                     }
                     onMouseLeave={leave}
                     onFocus={(e) => show(item, e.currentTarget)}

@@ -88,7 +88,8 @@ header {
   font-weight: 400;
   font-size: 20px;
 }
-.retry {
+.retry,
+.header-action {
   border: 0;
   background: transparent;
   color: var(--blue);
@@ -411,4 +412,190 @@ footer .theme-toggle {
 }
 .source-popup p {
   margin: 6px 0;
+}
+.transcript.fullscreen {
+  position: fixed;
+  inset: 16px;
+  margin: 0;
+  padding: 0;
+  width: calc(100vw - 32px);
+  height: calc(100vh - 32px);
+  max-width: none;
+  max-height: none;
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.55);
+  border-radius: 14px;
+}
+.transcript.fullscreen::backdrop {
+  background: rgba(0, 0, 0, 0.65);
+}
+.transcript.fullscreen .body-shell {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+.transcript.fullscreen .body {
+  flex: 1;
+  max-height: none;
+  height: auto;
+  padding: 20px 28px;
+  font-size: var(--zoom, 100%);
+}
+.transcript.fullscreen .paragraphs,
+.transcript.fullscreen .cleaned-article {
+  max-width: 820px;
+  margin: 0 auto;
+}
+.transcript.fullscreen .cue.active {
+  --cue-current-band: var(--cue-highlight-base);
+}
+.transcript.fullscreen .cue.active:not(.annotated) {
+  background-image: none;
+  color: inherit;
+}
+.transcript.fullscreen .cue:hover,
+.transcript.fullscreen .cue.hovered,
+.transcript.fullscreen .cue:focus-visible {
+  text-decoration: none;
+}
+.zoom-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.zoom-btn {
+  padding: 3px 6px;
+  border-radius: 5px;
+}
+.zoom-btn:hover:not(:disabled) {
+  background: var(--hover);
+}
+.zoom-label {
+  font-size: 11px;
+  color: var(--muted);
+  min-width: 34px;
+  text-align: center;
+}
+.view-tabs {
+  display: flex;
+  gap: 6px;
+  padding: 0 12px 8px;
+  border-bottom: 1px solid var(--border);
+}
+.view-tabs button {
+  border: 1px solid var(--border);
+  background: var(--input);
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 12px;
+}
+.view-tabs button.active {
+  background: var(--chip);
+  color: var(--blue);
+  border-color: var(--blue);
+  font-weight: 600;
+}
+.fallback-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 10px 0 8px;
+}
+.fallback-actions .asr-btn {
+  background: var(--blue);
+  color: #fff;
+  border: 0;
+  border-radius: 6px;
+  padding: 6px 12px;
+  font-weight: 600;
+}
+.fallback-actions .asr-btn:hover:not(:disabled) {
+  opacity: 0.9;
+}
+.cleaned-article {
+  padding: 2px 0 14px;
+  user-select: text;
+}
+.cleaned-heading {
+  margin: 14px 8px 4px 6px;
+  font-size: 14px;
+  font-weight: 600;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.cleaned-h2 {
+  margin: 18px 8px 6px 6px;
+  font-size: 15px;
+  font-weight: 700;
+  padding-bottom: 4px;
+  border-bottom: 1px solid rgba(128, 128, 128, 0.22);
+}
+.cleaned-h3 {
+  margin: 14px 8px 4px 6px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.cleaned-heading-jump {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  padding: 0;
+  cursor: pointer;
+}
+.cleaned-heading-jump:hover {
+  text-decoration: underline;
+}
+.cleaned-divider {
+  border: 0;
+  border-top: 1px solid rgba(128, 128, 128, 0.28);
+  margin: 16px 6px;
+}
+.cleaned-speaker {
+  margin: 10px 8px 2px 6px;
+  font-size: 13px;
+  font-weight: 700;
+  opacity: 0.9;
+}
+.cleaned-list {
+  margin: 4px 8px 10px 6px;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  line-height: 1.65;
+}
+.cleaned-list li {
+  margin: 0;
+}
+.cleaned-toc-time {
+  border: 0;
+  background: transparent;
+  color: var(--time-color, #4a90e2);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  padding: 0 8px 0 0;
+  cursor: pointer;
+}
+.cleaned-toc-time:hover {
+  text-decoration: underline;
+}
+.cleaned-para.no-time {
+  grid-template-columns: minmax(0, 1fr);
+}
+.cleaned-sentence {
+  margin-inline-end: 0;
+}
+.cleaned-mark {
+  color: #151515;
+  padding: 1px 3px;
+  border-radius: 3px;
+  cursor: pointer;
 }

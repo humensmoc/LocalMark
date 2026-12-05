@@ -22,6 +22,15 @@ import {
   DEFAULT_TRANSCRIPT_INTERVAL,
   watchTranscriptInterval,
 } from "./transcript-layout";
+import {
+  activeCleanedSentenceId,
+  buildCleanedSentences,
+  parseCleanedParagraphs,
+  parseTimestampTag,
+  type CleanedParagraph,
+  type CleanedSentence,
+  type VideoArticleDraft,
+} from "./video-ai";
 declare const __LOCALMARK_VERSION__: string;
 const HOST = "localmark-video-transcript";
 const THEME_STORAGE_KEY = "localmark.videoTranscriptTheme";
@@ -74,7 +83,19 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
     [paragraphSeconds, setParagraphSeconds] = useState(
       DEFAULT_TRANSCRIPT_INTERVAL,
     ),
-    [seekError, setSeekError] = useState("");
+    [seekError, setSeekError] = useState(""),
+    [fullscreen, setFullscreen] = useState(false),
+    [zoomPct, setZoomPct] = useState(100),
+    [viewMode, setViewMode] = useState<"subtitles" | "article">("subtitles"),
+    [draftArticle, setDraftArticle] = useState<VideoArticleDraft | null>(null),
+    [asrBusy, setAsrBusy] = useState(false),
+    [asrStage, setAsrStage] = useState(""),
+    [asrError, setAsrError] = useState(""),
+    [cleanBusy, setCleanBusy] = useState(false),
+    [cleanStage, setCleanStage] = useState(""),
+    [cleanedHover, setCleanedHover] = useState<{ sentence: CleanedSentence; x: number; y: number } | null>(null);
+  const cleanedHoverShowTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cleanedHoverHideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const generation = useRef(0),
     alive = useRef(true),
     inFlight = useRef(false),
@@ -95,11 +116,29 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
     suppressLocateClick = useRef(false),
     draftInput = useRef<HTMLTextAreaElement>(null),
     composerRef = useRef<HTMLDivElement>(null),
+    panelRef = useRef<HTMLElement>(null),
     deepLinkDone = useRef(false);
   const pageUrl = videoPageUrl(target);
   const page = library ? Object.values(library.entries).find(entry => entry.page.url === pageUrl)?.page : undefined;
   const marks = videoMarksForPage(page, target.key);
+  const subtitleMarks = marks.filter((m) => m.trackId !== "deepseek-article");
+  const articleMarks = marks.filter((m) => m.trackId === "deepseek-article");
   const hasTranscript = !!data?.cues.length && !error && !busy;
+  const cleanedMarkdown = draftArticle?.markdown || page?.article?.markdown || "";
+  const cleanedParagraphs = useMemo(
+    () => (cleanedMarkdown ? parseCleanedParagraphs(cleanedMarkdown) : []),
+    [cleanedMarkdown],
+  );
+  const cleanedSentenceMap = useMemo(
+    () => buildCleanedSentences(cleanedParagraphs, data?.cues.at(-1)?.end),
+    [cleanedParagraphs, data],
+  );
+  const activeCleanedId = useMemo(
+    () => (viewMode === "article" && cleanedParagraphs.length ? activeCleanedSentenceId(cleanedSentenceMap, playbackTime) : null),
+    [viewMode, cleanedParagraphs.length, cleanedSentenceMap, playbackTime],
+  );
+  const dataRef = useRef<Transcript | null>(null);
+  dataRef.current = data;
   function stopLocateHold() {
     if (locateHoldTimer.current !== null) clearTimeout(locateHoldTimer.current);
     locateHoldTimer.current = null;
@@ -119,7 +158,49 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
   }
   useEffect(() => () => {
     if (locateHoldTimer.current !== null) clearTimeout(locateHoldTimer.current);
+    if (cleanedHoverShowTimer.current !== null) clearTimeout(cleanedHoverShowTimer.current);
+    if (cleanedHoverHideTimer.current !== null) clearTimeout(cleanedHoverHideTimer.current);
   }, []);
+  function clearCleanedHoverTimers() {
+    if (cleanedHoverShowTimer.current !== null) {
+      clearTimeout(cleanedHoverShowTimer.current);
+      cleanedHoverShowTimer.current = null;
+    }
+    if (cleanedHoverHideTimer.current !== null) {
+      clearTimeout(cleanedHoverHideTimer.current);
+      cleanedHoverHideTimer.current = null;
+    }
+  }
+  function scheduleCleanedHover(sentence: CleanedSentence, event: React.MouseEvent<HTMLElement>) {
+    if (fullscreen) return;
+    if (cleanedHoverHideTimer.current !== null) {
+      clearTimeout(cleanedHoverHideTimer.current);
+      cleanedHoverHideTimer.current = null;
+    }
+    const rect = event.currentTarget.getBoundingClientRect();
+    const x = Math.max(24, Math.min(innerWidth - 40, event.clientX));
+    const y = Math.max(28, rect.top - 4);
+    if (cleanedHover) {
+      setCleanedHover({ sentence, x, y });
+      return;
+    }
+    if (cleanedHoverShowTimer.current !== null) clearTimeout(cleanedHoverShowTimer.current);
+    cleanedHoverShowTimer.current = setTimeout(() => {
+      cleanedHoverShowTimer.current = null;
+      setCleanedHover({ sentence, x, y });
+    }, 500);
+  }
+  function scheduleCleanedHoverHide() {
+    if (cleanedHoverShowTimer.current !== null) {
+      clearTimeout(cleanedHoverShowTimer.current);
+      cleanedHoverShowTimer.current = null;
+    }
+    if (cleanedHoverHideTimer.current !== null) clearTimeout(cleanedHoverHideTimer.current);
+    cleanedHoverHideTimer.current = setTimeout(() => {
+      cleanedHoverHideTimer.current = null;
+      setCleanedHover(null);
+    }, 140);
+  }
   useEffect(() => {
     if (collapsed || !hasTranscript) stopLocateHold();
   }, [collapsed, hasTranscript]);
@@ -127,13 +208,201 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
     try { setLibrary(await request({ type: "snapshot" })); }
     catch (error) { setMarkError(String(error)); }
   }
+  async function loadWorkbenchCache() {
+    if (!chrome.runtime?.sendMessage) return;
+    try {
+      const draftReply = await chrome.runtime.sendMessage({ type: "video-draft-get", videoKey: target.key });
+      if (alive.current && draftReply?.ok) setDraftArticle(draftReply.data ?? null);
+    } catch {
+      // ignore
+    }
+  }
+  async function startServerClean() {
+    if (cleanBusy || !data?.cues.length) return;
+    setCleanBusy(true);
+    setMarkError("");
+    setCleanStage("正在提交服务器 DeepSeek 整理…");
+    try {
+      const desc =
+        document.querySelector('meta[name="description"]')?.getAttribute("content") ?? "";
+      const author =
+        document.querySelector(".up-name, #owner #channel-name a")?.textContent?.trim() ?? "";
+      const started = await chrome.runtime.sendMessage({
+        type: "video-clean-start",
+        videoKey: target.key,
+        title: document.title,
+        author,
+        description: desc,
+        cues: data.cues,
+        force: true,
+      });
+      if (!started?.ok || !started.data?.jobId) {
+        throw Error(started?.error || "启动服务器 DeepSeek 整理失败。");
+      }
+      const { jobId, serverUrl } = started.data as { jobId: string; serverUrl?: string };
+      setCleanStage(started.data.stage || "服务器正在后台整理…");
+      for (let i = 0; i < 240; i++) {
+        await new Promise((r) => setTimeout(r, 2000));
+        if (!alive.current) return;
+        const polled = await chrome.runtime.sendMessage({
+          type: "video-clean-poll",
+          jobId,
+          videoKey: target.key,
+          serverUrl,
+          url: pageUrl,
+          title: document.title,
+          source: data.selected === "asr-sensevoice" ? "asr" : "official",
+          sourceLabel: data.source,
+        });
+        if (!polled?.ok) throw Error(polled?.error || "查询 DeepSeek 整理进度失败。");
+        if (polled.data?.stage) setCleanStage(polled.data.stage);
+        if (polled.data?.status === "done" && polled.data?.draft) {
+          setDraftArticle(polled.data.draft as VideoArticleDraft);
+          setViewMode("article");
+          setCleanStage("");
+          return;
+        }
+        if (polled.data?.status === "error") {
+          throw Error(polled.data?.error || "服务器 DeepSeek 整理失败。");
+        }
+      }
+      throw Error("DeepSeek 整理轮询超时，请稍后重试。");
+    } catch (e) {
+      if (alive.current) setMarkError(e instanceof Error ? e.message : String(e));
+    } finally {
+      if (alive.current) setCleanBusy(false);
+    }
+  }
+  async function startServerAsr() {
+    if (asrBusy) return;
+    setAsrBusy(true);
+    setAsrError("");
+    setAsrStage("正在提交服务器语音识别任务…");
+    try {
+      const started = await chrome.runtime.sendMessage({
+        type: "video-asr-start",
+        url: location.href,
+        videoKey: target.key,
+      });
+      if (!started?.ok || !started.data?.jobId) {
+        throw Error(started?.error || "启动服务器语音识别失败。");
+      }
+      const { jobId, serverUrl } = started.data as { jobId: string; serverUrl?: string };
+      setAsrStage(started.data.stage || "任务已排队，等待服务器处理…");
+      for (let i = 0; i < 240; i++) {
+        await new Promise((r) => setTimeout(r, 2500));
+        if (!alive.current) return;
+        const polled = await chrome.runtime.sendMessage({
+          type: "video-asr-poll",
+          jobId,
+          videoKey: target.key,
+          serverUrl,
+        });
+        if (!polled?.ok) {
+          throw Error(polled?.error || "查询语音识别进度失败。");
+        }
+        const status = polled.data?.status;
+        if (polled.data?.stage) setAsrStage(polled.data.stage);
+        if (status === "done" && polled.data?.transcript) {
+          setData(polled.data.transcript);
+          setError("");
+          setCurrent(-1);
+          setAsrStage("");
+          return;
+        }
+        if (status === "error") {
+          throw Error(polled.data?.error || "服务器语音识别失败。");
+        }
+      }
+      throw Error("服务器语音识别超时（超过 10 分钟），请稍后重试。");
+    } catch (e) {
+      if (alive.current) setAsrError(e instanceof Error ? e.message : String(e));
+    } finally {
+      if (alive.current) setAsrBusy(false);
+    }
+  }
   useEffect(() => {
     if (!chrome.runtime.onMessage) return;
     void loadMarks();
-    const changed = (message: { type?: string }) => { if (message?.type === "changed") void loadMarks(); };
+    void loadWorkbenchCache();
+    const changed = (
+      message: { type?: string; videoKey?: string; time?: number; fullscreen?: boolean },
+      _sender: chrome.runtime.MessageSender,
+      sendResponse: (resp?: unknown) => void,
+    ) => {
+      if (message?.type === "changed") void loadMarks();
+      if (message?.type === "video-workbench-changed" && (!message.videoKey || message.videoKey === target.key)) {
+        void loadWorkbenchCache();
+        void chrome.runtime
+          .sendMessage({ type: "video-asr-cache-get", videoKey: target.key })
+          .then((reply) => {
+            if (alive.current && reply?.ok && reply.data?.cues?.length && (!dataRef.current?.cues.length || dataRef.current.selected === "asr-sensevoice")) {
+              setData(reply.data);
+              setError("");
+            }
+          })
+          .catch(() => {});
+      }
+      if (message?.type === "video-seek-time" && message.videoKey === target.key && typeof message.time === "number") {
+        void seek({ start: message.time, end: message.time + 0.001, text: "" });
+        sendResponse({ ok: true });
+        return true;
+      }
+      if (message?.type === "video-open-article-view" && message.videoKey === target.key) {
+        setCollapsed(false);
+        setViewMode("article");
+        if (message.fullscreen) setFullscreen(true);
+        sendResponse({ ok: true });
+        return true;
+      }
+      if (message?.type === "video-get-live-transcript" && message.videoKey === target.key) {
+        const cur = dataRef.current;
+        const desc =
+          document.querySelector('meta[name="description"]')?.getAttribute("content") ?? "";
+        const author =
+          document.querySelector(".up-name, #owner #channel-name a")?.textContent?.trim() ?? "";
+        sendResponse({
+          ok: true,
+          transcript: cur,
+          source: cur?.selected === "asr-sensevoice" ? "asr" : cur?.cues.length ? "official" : "none",
+          title: document.title,
+          author,
+          description: desc,
+        });
+        return true;
+      }
+      return undefined;
+    };
     chrome.runtime.onMessage?.addListener(changed);
     return () => chrome.runtime.onMessage?.removeListener(changed);
   }, [target.key]);
+  useEffect(() => {
+    const node = panelRef.current;
+    if (node && typeof node.showPopover === "function") {
+      try {
+        if (fullscreen) {
+          if (!node.matches(":popover-open")) node.showPopover();
+        } else if (node.matches(":popover-open")) {
+          node.hidePopover();
+        }
+      } catch {
+        // Ignore if popover API is unavailable in test/jsdom environments.
+      }
+    }
+  if (fullscreen) {
+      clearCleanedHoverTimers();
+      setCleanedHover(null);
+    }
+    if (!fullscreen) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !draft && !searchOpen) {
+        event.preventDefault();
+        setFullscreen(false);
+      }
+    };
+    document.addEventListener("keydown", onKey, true);
+    return () => document.removeEventListener("keydown", onKey, true);
+  }, [fullscreen, draft, searchOpen]);
   useEffect(() => { if (draft && !draft.preserveSelection) draftInput.current?.focus(); }, [draft?.id, draft?.time, draft?.kind, draft?.preserveSelection]);
   useEffect(() => {
     const node = composerRef.current;
@@ -305,8 +574,26 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
       setError(response.data.error || "");
       setCurrent(-1);
     } catch (e) {
-      if (alive.current && g === generation.current)
+      if (alive.current && g === generation.current) {
+        if (!refresh && replied) {
+          try {
+            const cached = await transcriptMessage(
+              { type: "video-asr-cache-get", videoKey: target.key },
+              2000,
+              "ASR 缓存读取超时",
+            );
+            if (alive.current && g === generation.current && cached?.ok && cached.data?.cues?.length) {
+              setData(cached.data);
+              setError("");
+              setCurrent(-1);
+              return;
+            }
+          } catch {
+            // fall through to error
+          }
+        }
         setError(e instanceof Error ? e.message : String(e));
+      }
     } finally {
       if (alive.current && g === generation.current) {
         inFlight.current = false;
@@ -487,6 +774,15 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
     body.scrollTo({ top: body.scrollTop + offset, behavior: "smooth" });
   }
   async function locatePlaybackCue() {
+    if (viewMode === "article" && activeCleanedId) {
+      const body = bodyRef.current;
+      const el = body?.querySelector<HTMLElement>(`.cleaned-sentence[data-sentence-id="${activeCleanedId}"]`);
+      if (body && el) {
+        const r = el.getBoundingClientRect(), vp = body.getBoundingClientRect();
+        body.scrollTo({ top: body.scrollTop + (r.top + r.bottom - vp.top - vp.bottom) / 2, behavior: "smooth" });
+      }
+      return;
+    }
     if (!data?.cues.length || busy) return;
     let time = playbackTime;
     if (target.site === "gdcvault") {
@@ -641,23 +937,256 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
   }, [activeMatch, matches, searchOpen, hasTranscript, collapsed]);
   const followIndex = data?.cues.length ? cueForTime(data.cues, playbackTime) : -1;
   useEffect(() => {
-    if (!following || !hasTranscript || collapsed || followIndex < 0) return;
+    if (!following || collapsed) return;
+    if (viewMode === "article" && activeCleanedId) {
+      const frame = requestAnimationFrame(() => {
+        const body = bodyRef.current;
+        const el = body?.querySelector<HTMLElement>(`.cleaned-sentence[data-sentence-id="${activeCleanedId}"]`);
+        if (body && el) {
+          const r = el.getBoundingClientRect(), vp = body.getBoundingClientRect();
+          body.scrollTo({ top: body.scrollTop + (r.top + r.bottom - vp.top - vp.bottom) / 2, behavior: "smooth" });
+        }
+      });
+      return () => cancelAnimationFrame(frame);
+    }
+    if (!hasTranscript || followIndex < 0) return;
     const frame = requestAnimationFrame(() => scrollCue(followIndex, true));
     return () => cancelAnimationFrame(frame);
-  }, [following, followIndex, hasTranscript, collapsed, paragraphSeconds]);
+  }, [following, followIndex, activeCleanedId, viewMode, hasTranscript, collapsed, paragraphSeconds]);
+  function renderSentenceWithMarks(
+    p: CleanedParagraph,
+    s: CleanedSentence,
+    resolvedMarks: Array<{ mark: VideoMark; quote: string; start: number; end: number }>,
+  ) {
+    const sStart = s.offsetInParagraph;
+    const sEnd = sStart + s.text.length;
+    const overlapping = resolvedMarks.filter((m) => m.end > sStart && m.start < sEnd);
+    if (!overlapping.length) return s.text;
+    const nodes: React.ReactNode[] = [];
+    let cursor = sStart;
+    for (const m of overlapping) {
+      const hiStart = Math.max(cursor, m.start);
+      const hiEnd = Math.min(sEnd, m.end);
+      if (hiStart >= hiEnd) continue;
+      if (hiStart > cursor) nodes.push(p.text.slice(cursor, hiStart));
+      nodes.push(
+        <mark
+          key={`${m.mark.id}:${hiStart}`}
+          className="cleaned-mark"
+          style={{ background: colorInfo(m.mark.color).hex }}
+          title={m.mark.note ? `${m.mark.note}（点击编辑标注）` : "点击编辑或删除标注"}
+          onClick={(e) => {
+            e.stopPropagation();
+            editMark(m.mark, e.clientX, e.clientY);
+          }}
+        >
+          {p.text.slice(hiStart, hiEnd)}
+        </mark>,
+      );
+      cursor = hiEnd;
+    }
+    if (cursor < sEnd) nodes.push(p.text.slice(cursor, sEnd));
+    return nodes;
+  }
+  function renderCleanedParagraphText(p: CleanedParagraph) {
+    const sentences = cleanedSentenceMap.get(p.index) ?? [
+      {
+        id: `${p.index}:0`,
+        paragraphIndex: p.index,
+        sentenceIndex: 0,
+        offsetInParagraph: 0,
+        start: p.time ?? 0,
+        end: (p.time ?? 0) + 25,
+        text: p.text,
+      },
+    ];
+    const resolvedMarks: Array<{ mark: VideoMark; quote: string; start: number; end: number }> = [];
+    for (const m of articleMarks) {
+      const quote = m.text.trim();
+      if (!quote) continue;
+      if (m.from?.index === p.index && typeof m.to?.index === "number") {
+        const exactAt = m.to.index;
+        if (p.text.slice(exactAt, exactAt + quote.length) === quote) {
+          resolvedMarks.push({ mark: m, quote, start: exactAt, end: exactAt + quote.length });
+          continue;
+        }
+      }
+      const fallbackIdx = p.text.indexOf(quote);
+      if (fallbackIdx >= 0 && m.from?.index === p.index) {
+        resolvedMarks.push({ mark: m, quote, start: fallbackIdx, end: fallbackIdx + quote.length });
+      }
+    }
+    resolvedMarks.sort((a, b) => a.start - b.start);
+
+    if (p.time === null) {
+      return renderSentenceWithMarks(
+        p,
+        {
+          id: `${p.index}:0`,
+          paragraphIndex: p.index,
+          sentenceIndex: 0,
+          offsetInParagraph: 0,
+          start: 0,
+          end: 0,
+          text: p.text,
+        },
+        resolvedMarks,
+      );
+    }
+
+    return sentences.map((s) => (
+      <span
+        key={s.id}
+        data-sentence-id={s.id}
+        className={`cue cleaned-sentence${!fullscreen && activeCleanedId === s.id ? " active" : ""}${!fullscreen && cleanedHover?.sentence.id === s.id ? " hovered" : ""}`}
+        onMouseEnter={(e) => scheduleCleanedHover(s, e)}
+        onMouseLeave={scheduleCleanedHoverHide}
+        onMouseDown={clearCleanedHoverTimers}
+      >
+        {renderSentenceWithMarks(p, s, resolvedMarks)}
+      </span>
+    ));
+  }
+  function renderCleanedListItem(rawLine: string, idx: number) {
+    const content = rawLine.replace(/^[-*]\s+/, "").trim();
+    const tocMatch = content.match(/^(\d{1,2}:\d{2}(?::\d{2})?)\s+(.+)$/);
+    if (tocMatch) {
+      const sec = parseTimestampTag(tocMatch[1]);
+      return (
+        <li key={idx}>
+          {sec !== null ? (
+            <button
+              type="button"
+              className="cleaned-toc-time"
+              onClick={() => void seek({ start: sec, end: sec + 0.001, text: "" })}
+              title={`跳转到 ${tocMatch[1]}`}
+            >
+              {tocMatch[1]}
+            </button>
+          ) : (
+            <span className="cleaned-toc-time">{tocMatch[1]}</span>
+          )}
+          <span>{tocMatch[2]}</span>
+        </li>
+      );
+    }
+    const boldMatch = content.match(/^\*\*(.+?)\*\*([：:]?)\s*([\s\S]*)$/);
+    if (boldMatch) {
+      return (
+        <li key={idx}>
+          <strong>{boldMatch[1]}</strong>
+          {boldMatch[2]}
+          {boldMatch[3]}
+        </li>
+      );
+    }
+    return <li key={idx}>{content}</li>;
+  }
+  function handleCleanedSelection(p: CleanedParagraph, event: React.MouseEvent<HTMLElement>) {
+    const rootNode = event.currentTarget.getRootNode() as ShadowRoot | Document;
+    const sel =
+      typeof (rootNode as ShadowRoot & { getSelection?: () => Selection | null }).getSelection === "function"
+        ? (rootNode as ShadowRoot & { getSelection: () => Selection | null }).getSelection()
+        : window.getSelection();
+    const selectedText = sel?.toString().trim() ?? "";
+    if (!selectedText || selectedText.length < 2) return;
+    let startOffset = p.text.indexOf(selectedText);
+    try {
+      const textHost = event.currentTarget.querySelector(".cleaned-text");
+      if (sel && sel.rangeCount > 0 && textHost) {
+        const range = sel.getRangeAt(0);
+        const pre = document.createRange();
+        pre.selectNodeContents(textHost);
+        pre.setEnd(range.startContainer, range.startOffset);
+        const rawStart = pre.toString().length;
+        const leadingTrim = sel.toString().length - sel.toString().trimStart().length;
+        const candidate = rawStart + leadingTrim;
+        if (p.text.slice(candidate, candidate + selectedText.length) === selectedText) {
+          startOffset = candidate;
+        }
+      }
+    } catch {
+      // Fallback to indexOf
+    }
+    const sentences = cleanedSentenceMap.get(p.index) ?? [];
+    const matchedSentence = sentences.find(
+      (s) => startOffset >= s.offsetInParagraph && startOffset < s.offsetInParagraph + s.text.length,
+    );
+    const sec = matchedSentence ? matchedSentence.start : (p.time ?? 0);
+    setMarkError("");
+    setDraft({
+      kind: "subtitle",
+      time: sec,
+      trackId: "deepseek-article",
+      from: { index: p.index, start: sec, end: matchedSentence?.end ?? sec + 25, text: selectedText },
+      to: { index: Math.max(0, startOffset), start: sec, end: matchedSentence?.end ?? sec + 25, text: selectedText },
+      text: selectedText,
+      note: "",
+      color: library ? initialHighlightColor(library) : "yellow",
+      x: event.clientX,
+      y: event.clientY,
+      expanded: false,
+      preserveSelection: true,
+    });
+  }
   return (
-    <section className="transcript" aria-label="LocalMark 字幕列表">
+    <section
+      ref={panelRef}
+      popover={fullscreen ? "manual" : undefined}
+      className={`transcript${fullscreen ? " fullscreen" : ""}`}
+      aria-label="LocalMark 字幕列表"
+      style={fullscreen ? ({ "--zoom": `${zoomPct}%` } as React.CSSProperties) : undefined}
+    >
       <header>
         <button
           className="heading"
           aria-expanded={!collapsed}
           onClick={() => {
+            if (fullscreen) {
+              setFullscreen(false);
+              return;
+            }
             if (!collapsed && sourcePopup.current?.matches(":popover-open")) sourcePopup.current.hidePopover();
             setCollapsed(!collapsed);
           }}
         >
           <span>LocalMark</span>
-          <span className="chevron">{collapsed ? "+" : "−"}</span>
+          {!fullscreen && <span className="chevron">{collapsed ? "+" : "−"}</span>}
+        </button>
+        {fullscreen && (
+          <div className="zoom-controls" role="group" aria-label="文字缩放">
+            <button
+              type="button"
+              className="header-action zoom-btn"
+              disabled={zoomPct <= 85}
+              onClick={() => setZoomPct((z) => Math.max(85, z - 15))}
+              title="缩小文字"
+            >
+              A-
+            </button>
+            <span className="zoom-label">{zoomPct}%</span>
+            <button
+              type="button"
+              className="header-action zoom-btn"
+              disabled={zoomPct >= 145}
+              onClick={() => setZoomPct((z) => Math.min(145, z + 15))}
+              title="放大文字"
+            >
+              A+
+            </button>
+          </div>
+        )}
+        <button
+          type="button"
+          className="header-action fullscreen-toggle"
+          aria-pressed={fullscreen}
+          onClick={() => {
+            if (collapsed) setCollapsed(false);
+            setFullscreen((v) => !v);
+          }}
+          title={fullscreen ? "退出全屏（Esc）" : "全屏阅读与标注"}
+        >
+          {fullscreen ? "还原" : "全屏"}
         </button>
         <button
           className="retry"
@@ -668,24 +1197,148 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
           重试
         </button>
       </header>
+      {!collapsed && cleanedParagraphs.length > 0 && (
+        <div className="view-tabs" role="tablist" aria-label="字幕视图切换">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={viewMode === "subtitles"}
+            className={viewMode === "subtitles" ? "active" : ""}
+            onClick={() => setViewMode("subtitles")}
+          >
+            时间轴字幕
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={viewMode === "article"}
+            className={viewMode === "article" ? "active" : ""}
+            onClick={() => setViewMode("article")}
+          >
+            整理文字版
+          </button>
+        </div>
+      )}
       {!collapsed && (
         <>
           <div className="body-shell">
-          {hasTranscript && !!marks.length && <div className="annotation-rail" aria-label="视频标注位置">
-            {marks.map(mark => {
-              const end = Math.max(data?.cues.at(-1)?.end ?? 1, ...marks.map(item => item.time + 0.01));
+          {viewMode === "subtitles" && hasTranscript && !!subtitleMarks.length && <div className="annotation-rail" aria-label="视频标注位置">
+            {subtitleMarks.map(mark => {
+              const end = Math.max(data?.cues.at(-1)?.end ?? 1, ...subtitleMarks.map(item => item.time + 0.01));
               return <button key={mark.id} type="button" style={{ top: `${Math.max(1, Math.min(98, mark.time / end * 100))}%`, background: colorInfo(mark.color).hex }}
                 title={`${videoMarkLabel(mark.kind)} ${subtitleTime(mark.time)} ${mark.text.slice(0, 80)} ${mark.note.slice(0, 80)}`}
                 aria-label={`滚动到${subtitleTime(mark.time)}的标注`}
                 onClick={() => void jumpRail(mark)} />;
             })}
           </div>}
-          <div ref={bodyRef} className={`body${following ? " following" : ""}`} aria-busy={busy}>
-            {!hasTranscript ? (
+          <div ref={bodyRef} className={`body${following ? " following" : ""}${viewMode === "article" ? " article-mode" : ""}`} aria-busy={busy || asrBusy}>
+            {viewMode === "article" && cleanedParagraphs.length > 0 ? (
+              <div className="cleaned-article" onScroll={() => setCleanedHover(null)}>
+                {cleanedParagraphs.map((p) => {
+                  if (p.kind === "divider") {
+                    return <hr key={p.index} className="cleaned-divider" />;
+                  }
+                  if (p.kind === "speaker") {
+                    return <div key={p.index} className="cleaned-speaker">{p.text}</div>;
+                  }
+                  if (p.kind === "list") {
+                    return (
+                      <ul key={p.index} className="cleaned-list">
+                        {p.text.split("\n").map((line, idx) => renderCleanedListItem(line, idx))}
+                      </ul>
+                    );
+                  }
+                  if (p.heading) {
+                    const HeadingTag = p.headingLevel === 2 ? "h2" : "h3";
+                    const hasTrailingTs = /[（(]\d{1,2}:\d{2}(?::\d{2})?[）)]\s*$/.test(p.text);
+                    return (
+                      <HeadingTag key={p.index} className={`cleaned-heading cleaned-h${p.headingLevel ?? 3}`}>
+                        {!fullscreen && p.time !== null && !hasTrailingTs && (
+                          <button
+                            type="button"
+                            className="paragraph-time"
+                            onClick={() => void seek({ start: p.time!, end: p.time! + 0.001, text: "" })}
+                            title={`跳转到 ${subtitleTime(p.time)}`}
+                          >
+                            {subtitleTime(p.time)}
+                          </button>
+                        )}
+                        {p.time !== null && hasTrailingTs ? (
+                          <button
+                            type="button"
+                            className="cleaned-heading-jump"
+                            onClick={() => void seek({ start: p.time!, end: p.time! + 0.001, text: "" })}
+                            title={`跳转到 ${subtitleTime(p.time)}`}
+                          >
+                            {p.text}
+                          </button>
+                        ) : (
+                          <span>{p.text}</span>
+                        )}
+                      </HeadingTag>
+                    );
+                  }
+                  return (
+                    <div
+                      key={p.index}
+                      className={`subtitle-paragraph cleaned-para${fullscreen || p.time === null ? " no-time" : ""}`}
+                      onMouseUp={(e) => handleCleanedSelection(p, e)}
+                    >
+                      {!fullscreen && p.time !== null && (
+                        <button
+                          type="button"
+                          className="paragraph-time"
+                          onClick={() => void seek({ start: p.time!, end: p.time! + 0.001, text: "" })}
+                          title={`跳转到 ${subtitleTime(p.time)}`}
+                        >
+                          {subtitleTime(p.time)}
+                        </button>
+                      )}
+                      <p className="paragraph-text cleaned-text">{renderCleanedParagraphText(p)}</p>
+                    </div>
+                  );
+                })}
+                {!fullscreen && cleanedHover && (
+                  <div
+                    className="cue-time-popup"
+                    style={{
+                      left: `${cleanedHover.x}px`,
+                      top: `${cleanedHover.y}px`,
+                      transform: "translate(-50%, -100%)",
+                      zIndex: 25,
+                    }}
+                    onMouseEnter={clearCleanedHoverTimers}
+                    onMouseLeave={scheduleCleanedHoverHide}
+                  >
+                    <button
+                      type="button"
+                      className="cue-time-button"
+                      onClick={() => {
+                        const s = cleanedHover.sentence;
+                        setCleanedHover(null);
+                        void seek({ start: s.start, end: s.end, text: s.text });
+                      }}
+                      title={`跳转到 ${subtitleTime(cleanedHover.sentence.start)} 并暂停`}
+                    >
+                      {subtitleTime(cleanedHover.sentence.start)}
+                    </button>
+                  </div>
+                )}
+              </div>
+            ) : !hasTranscript ? (
               <>
-                <div className={`message${error ? " error" : ""}`} role={error ? "alert" : "status"}>
-                  <strong>{busy ? loadingStage : error ? "字幕暂不可用" : "当前没有可显示的字幕"}</strong>
-                  {error && <><p>{error}</p><button type="button" onClick={() => void load(true)}>重新加载字幕</button></>}
+                <div className={`message${error || asrError ? " error" : ""}`} role={error || asrError ? "alert" : "status"}>
+                  <strong>{asrBusy ? asrStage || "正在服务器语音识别…" : busy ? loadingStage : error ? "字幕暂不可用" : "当前没有可显示的字幕"}</strong>
+                  {error && !asrBusy && <p>{error}</p>}
+                  {asrError && <p>{asrError}</p>}
+                  {!busy && (
+                    <div className="fallback-actions">
+                      <button type="button" disabled={asrBusy} onClick={() => void load(true)}>重新加载字幕</button>
+                      <button type="button" className="asr-btn" disabled={asrBusy} onClick={() => void startServerAsr()}>
+                        {asrBusy ? "识别中…" : "服务器语音识别"}
+                      </button>
+                    </div>
+                  )}
                   <p>仍可按当前播放时间截图、添加关键帧和评论。</p>
                 </div>
                 <div className="video-point-list" aria-label="视频时间点标注">
@@ -720,7 +1373,8 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
                   activeMatch={activeMatch}
                   seconds={paragraphSeconds}
                   current={current}
-                  marks={marks}
+                  fullscreen={fullscreen}
+                  marks={subtitleMarks}
                   trackId={data?.selected ?? ""}
                   onSeek={(cue) => void seek(cue)}
                   onMarkerSeek={(seconds) => void seek({ start: seconds, end: seconds + 0.001, text: "" })}
@@ -822,6 +1476,22 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
               onClick={() => void downloadCaptions()}>
               <Icon name="download" size={16} />
               <span>{downloadBusy ? "下载中…" : "下载字幕"}</span>
+            </button>
+            <button
+              type="button"
+              className="transcript-download transcript-clean-btn"
+              aria-label={cleanedMarkdown ? "重新用 DeepSeek 整理文字版" : "用 DeepSeek 整理为中文文字版"}
+              title={
+                cleanBusy
+                  ? cleanStage || "服务器正在后台整理…"
+                  : hasTranscript
+                    ? "用 DeepSeek 整理为简体中文文字版（非中文自动翻译；服务器后台运行不中断）"
+                    : "获取字幕后可整理"
+              }
+              disabled={!hasTranscript || cleanBusy}
+              onClick={() => void startServerClean()}
+            >
+              <span>{cleanBusy ? "整理中…" : cleanedMarkdown ? "重整" : "整理"}</span>
             </button>
             <div className="search-control">
               {searchOpen && (

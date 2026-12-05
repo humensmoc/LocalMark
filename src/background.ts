@@ -19,7 +19,8 @@ import {
   type Library,
   type Page,
 } from "./model";
-import { videoTarget } from "./video-transcript";
+import { loadVideoAiSettings, safeCodePointSlice, sanitizeForJson, type VideoArticleDraft } from "./video-ai";
+import { videoTarget, type Transcript } from "./video-transcript";
 import { videoPageUrl } from "./video-marks";
 import { captureVideoImage, imagePreview } from "./video-capture";
 import { downloadElementImage } from "./element-image";
@@ -1116,6 +1117,191 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
   if (message?.type === "video-transcript" || message?.type === "video-playback") {
     void (message.type === "video-playback" ? gdcPlaybackRequest(message, sender) : transcriptRequest(message, sender)).then(data => reply({ ok: true, data }),
       error => reply({ ok: false, error: error instanceof Error ? error.message : String(error) }));
+    return true;
+  }
+  if (
+    message?.type === "video-asr-cache-get" ||
+    message?.type === "video-asr-cache-set" ||
+    message?.type === "video-draft-get" ||
+    message?.type === "video-draft-set" ||
+    message?.type === "video-asr-start" ||
+    message?.type === "video-asr-poll" ||
+    message?.type === "video-clean-start" ||
+    message?.type === "video-clean-poll"
+  ) {
+    void (async () => {
+      if (sender.id !== chrome.runtime.id) throw Error("来源不受信任");
+      const notifyVideoWorkbench = async (videoKey: string) => {
+        const msg = { type: "video-workbench-changed", videoKey };
+        void chrome.runtime.sendMessage(msg).catch(() => {});
+        const tabs = await chrome.tabs.query({}).catch(() => []);
+        for (const tab of tabs) {
+          if (typeof tab.id === "number") {
+            void chrome.tabs.sendMessage(tab.id, msg).catch(() => {});
+          }
+        }
+      };
+      if (message.type === "video-asr-cache-get") {
+        const key = String(message.videoKey ?? "");
+        return key ? ((await db.get<Transcript>(`video:asr:${key}`)) ?? null) : null;
+      }
+      if (message.type === "video-asr-cache-set") {
+        const key = String(message.videoKey ?? "");
+        if (!key) throw Error("缺少视频标识");
+        await db.set(`video:asr:${key}`, message.transcript ?? null);
+        await notifyVideoWorkbench(key);
+        return { ok: true };
+      }
+      if (message.type === "video-draft-get") {
+        const key = String(message.videoKey ?? "");
+        return key ? ((await db.get<VideoArticleDraft>(`video:draft:${key}`)) ?? null) : null;
+      }
+      if (message.type === "video-draft-set") {
+        const key = String(message.videoKey ?? "");
+        if (!key) throw Error("缺少视频标识");
+        await db.set(`video:draft:${key}`, message.draft ?? null);
+        await notifyVideoWorkbench(key);
+        return { ok: true };
+      }
+      const settings = await loadVideoAiSettings();
+      const auth = await loadCloudAuth();
+      const baseUrl = (
+        (typeof message.serverUrl === "string" && message.serverUrl.trim()) ||
+        settings.asrServerUrl ||
+        auth?.serverUrl ||
+        ""
+      ).replace(/\/+$/, "");
+      if (!baseUrl) {
+        throw Error("未配置语音识别服务器：请先在设置页登录 LocalMark 云端服务器，或填写自定义语音识别服务地址。");
+      }
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (auth?.token && (!settings.asrServerUrl || baseUrl === auth.serverUrl.replace(/\/+$/, ""))) {
+        headers.Authorization = `Bearer ${auth.token}`;
+      }
+      if (message.type === "video-asr-start") {
+        const resp = await fetch(`${baseUrl}/api/asr/jobs`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ url: String(message.url ?? ""), videoKey: String(message.videoKey ?? "") }),
+          signal: AbortSignal.timeout(20000),
+        });
+        if (!resp.ok) {
+          const text = await resp.text().catch(() => "");
+          throw Error(`启动语音识别失败（HTTP ${resp.status}）${text ? `：${text.slice(0, 160)}` : ""}`);
+        }
+        const data = (await resp.json()) as Record<string, unknown>;
+        return { ...data, serverUrl: baseUrl };
+      }
+      if (message.type === "video-clean-start") {
+        if (!settings.deepseekApiKey) {
+          throw Error("请先在 LocalMark 设置页填写 DeepSeek API Key。");
+        }
+        const rawCues = Array.isArray(message.cues) ? message.cues : [];
+        const cleanCues = rawCues
+          .map((c: { start?: number; end?: number; text?: string }) => ({
+            start: Number(c.start ?? 0),
+            end: Number(c.end ?? 0),
+            text: sanitizeForJson(String(c.text ?? "")).trim(),
+          }))
+          .filter((c: { text: string }) => c.text.length > 0);
+        const resp = await fetch(`${baseUrl}/api/asr/clean-jobs`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            videoKey: String(message.videoKey ?? ""),
+            title: sanitizeForJson(String(message.title ?? "")),
+            author: sanitizeForJson(String(message.author ?? "")),
+            description: safeCodePointSlice(String(message.description ?? ""), 600),
+            cues: cleanCues,
+            deepseekApiKey: settings.deepseekApiKey,
+            deepseekModel: settings.deepseekModel,
+            deepseekBaseUrl: settings.deepseekBaseUrl,
+            force: Boolean(message.force),
+          }),
+          signal: AbortSignal.timeout(20000),
+        });
+        if (!resp.ok) {
+          const text = await resp.text().catch(() => "");
+          throw Error(`启动服务端 DeepSeek 整理失败（HTTP ${resp.status}）${text ? `：${text.slice(0, 180)}` : ""}`);
+        }
+        const data = (await resp.json()) as Record<string, unknown>;
+        return { ...data, serverUrl: baseUrl };
+      }
+      if (message.type === "video-clean-poll") {
+        const jobId = encodeURIComponent(String(message.jobId ?? ""));
+        const resp = await fetch(`${baseUrl}/api/asr/clean-jobs/${jobId}`, {
+          method: "GET",
+          headers,
+          signal: AbortSignal.timeout(20000),
+        });
+        if (!resp.ok) {
+          const text = await resp.text().catch(() => "");
+          throw Error(`查询 DeepSeek 整理进度失败（HTTP ${resp.status}）${text ? `：${text.slice(0, 180)}` : ""}`);
+        }
+        const data = (await resp.json()) as {
+          jobId: string;
+          status: string;
+          stage?: string;
+          error?: string;
+          markdown?: string;
+          wordCount?: number;
+        };
+        const videoKey = String(message.videoKey ?? "");
+        if (data.status === "done" && data.markdown && videoKey) {
+          const draft: VideoArticleDraft = {
+            videoKey,
+            url: String(message.url ?? ""),
+            title: sanitizeForJson(String(message.title ?? "")),
+            source: message.source === "asr" ? "asr" : "official",
+            sourceLabel: String(message.sourceLabel ?? "视频字幕"),
+            markdown: data.markdown,
+            updatedAt: new Date().toISOString(),
+            wordCount: data.wordCount ?? data.markdown.replace(/\s+/g, "").length,
+          };
+          await db.set(`video:draft:${videoKey}`, draft);
+          await notifyVideoWorkbench(videoKey);
+          return { ...data, draft };
+        }
+        return data;
+      }
+      const jobId = encodeURIComponent(String(message.jobId ?? ""));
+      const resp = await fetch(`${baseUrl}/api/asr/jobs/${jobId}`, {
+        method: "GET",
+        headers,
+        signal: AbortSignal.timeout(20000),
+      });
+      if (!resp.ok) {
+        const text = await resp.text().catch(() => "");
+        throw Error(`查询语音识别进度失败（HTTP ${resp.status}）${text ? `：${text.slice(0, 160)}` : ""}`);
+      }
+      const data = (await resp.json()) as {
+        jobId: string;
+        status: string;
+        stage?: string;
+        error?: string;
+        cues?: Array<{ start: number; end: number; text: string }>;
+        engine?: string;
+        durationSec?: number;
+      };
+      const videoKey = String(message.videoKey ?? "");
+      if (data.status === "done" && Array.isArray(data.cues) && data.cues.length && videoKey) {
+        const transcript: Transcript = {
+          key: videoKey,
+          source: `服务器语音识别 · ${data.engine || "SenseVoice-Small (int8)"}`,
+          details: `来源：${baseUrl}/api/asr/jobs/${data.jobId}；共 ${data.cues.length} 段${data.durationSec ? `；时长 ${Math.round(data.durationSec)}s` : ""}`,
+          tracks: [{ id: "asr-sensevoice", label: "语音识别 (SenseVoice)" }],
+          selected: "asr-sensevoice",
+          cues: data.cues,
+        };
+        await db.set(`video:asr:${videoKey}`, transcript);
+        await notifyVideoWorkbench(videoKey);
+        return { ...data, transcript };
+      }
+      return data;
+    })().then(
+      data => reply({ ok: true, data }),
+      error => reply({ ok: false, error: error instanceof Error ? error.message : String(error) }),
+    );
     return true;
   }
   if (message?.type === "cloud-status") {
