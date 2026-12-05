@@ -4,13 +4,176 @@
 
 ## 阅读说明
 
-- 当前核对版本：**0.3.64**。package、lock 顶层/根包及 public/dist manifest 一致，构建版本为 0.3.64。重新加载扩展并刷新网页后应核对侧栏底部 v0.3.64；本地验证不代表用户当前页面已更新。
+- 当前核对版本：**0.3.73**。package、lock 顶层/根包及 public/dist manifest 一致，构建版本为 0.3.73。重新加载扩展并刷新网页后应核对侧栏底部 v0.3.73；本地验证不代表用户当前页面已更新。
 - 早期使用 `1.0.0`—`1.0.10`，2026-09-17 明确尚未正式发布，纠正为 `0.1.10`，之后使用 `0.x.y`。以下保留真实旧编号，按演进时间倒序，而非按主版本数值排序。
 - 历史依据为 Codex 对话、当前仓库 Git 历史及 [TESTING.md](TESTING.md)。下文“历史验证”仅转述当时记录，本次建档没有重新运行产品测试。对话来源编号见文末。
 - `0.2.9`、`0.2.18` 是可确认的中间构建；`0.2.19` 已交付卡片调整，但翻译功能最终以 `0.2.21` 整合交付。不能把版本递增次数等同于独立发布次数。
 - 每版写明实际改动、验证和限制。无插件功能改动的讨论、文档调整与排查，在当前版本的“会话补充”中按回合追加；待办不计作已实现功能。
 
 ## 0.3 系列：字幕段落阅读与标注交互
+
+### 0.3.73 · 2026-12-05 · 网页端与侧边栏统一样式重构（翡翠绿配色、可折叠按量排序筛选、整框标注描边、右下角悬浮球与弧形批注）
+
+- 原因：用户在手机端和桌面端预览网页版并附扩展截图提出 7 项视觉与交互重构需求：①网页端去除蓝色主题，整体对齐扩展黑灰+翡翠绿风格；②网页端列表卡片对齐扩展通用 `PageCard`；③侧边栏与网页端同步改进筛选区（去除左侧固定列留白、按数量降序排序、搜索栏与整体/主分类/评分/小标签分层可折叠、双端补齐评分筛选与标签多选）；④移除网页端占空间的顶栏，合并至右下角悬浮球（含详情页二层可滚动高亮批注列表、返回按钮与点击跳转定位）；⑤双端标注卡片去除左侧粗竖线，改为柔和的整框标注色细描边；⑥网页端详情页去除全文段首时间戳与顶部「全文/摘录」Tab、精简顶部元信息（直接显示可点击链接色域名，去除「· 打开原网页」）；⑦正文批注去除「批注」标题，改为与标注同色系底色 + 左侧弧形样式。
+- 新增与改动：
+  - **扩展侧边栏与卡片（`src/TagFilters.tsx`、`src/sidepanel.tsx`、`src/ui.css`、`src/dashboard.css`）**：
+    - `TagFilters.tsx`：主分类与小标签按当前内容数降序排列，主分类/评分/小标签三组各自支持独立折叠并持久化状态；
+    - `sidepanel.tsx`：搜索栏支持折叠/展开（持久化），`<TagBrowser>` 启用 `showRatingFilter` 补齐评分筛选并保留刷新时的评分筛选态；
+    - `ui.css`、`dashboard.css`：`.filter-options-content` 改为单列全宽排布消除左侧空列；`.card.current` 与 `.mark-editor` 去除 `border-left` 竖线改为柔和的整框标注色描边。
+  - **网页端全面重构与本地预览升级（`web/src/App.tsx`、`web/src/styles.css`、`web/src/ArticleMarkdown.tsx`、`web/src/SharePublicView.tsx`、`web/src/api.ts`、`scripts/dev-web-local.mjs`）**：
+    - 全面切换至扩展同源的深色/浅色翡翠绿配色体系；列表卡片对齐 `PageCard`（站点图标、双行标题、分类绿标、子标签、五点评分、评论预览、大号彩色统计数字与日期）；
+    - 移除顶部 `topbar`，新增右下角悬浮球（FAB）整合深浅色切换、分享/我的分享、复制 Markdown、返回列表、退出登录及详情页二层「高亮与批注」滚动浮层（带返回第一层按钮与点击平滑滚动跳转高亮）；
+    - `ArticleMarkdown.tsx` 自动剥离段落开头视频时间戳，正文 `> [!note]` 去除「批注」标题并按对应标注颜色渲染左侧弧形柔和底色样式；摘录与分享卡片同步改为整框标注色细描边；
+    - `scripts/dev-web-local.mjs` 与 `web/src/api.ts` 扩展 `PageSummary` 摘要字段、多标签 `tag_ids`、评分 `ratings` 与实时 `facets` 计数。
+- 从 `0.3.72` 递增至 `0.3.73`，同步 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json`，重建 `dist` 与 `server/static/`，重启本地局域网预览服务（端口 `5178`）。
+- 验证：`npm run build` 通过，`dist/manifest.json` 为 `0.3.73`；`npm run build:web` 通过；Vitest **33 个文件、298 项全部通过**；本地预览服务重启加载 425 条页面且 `/api/pages` 返回完整卡片字段与 `facets`。
+- 未完成与未验证：
+  - 真实 Chrome 重载 `v0.3.73` 核验侧边栏折叠搜索/分层折叠按量排序筛选/评分筛选/整框标注描边，以及手机局域网打开 `http://192.168.1.136:5178` 核验网页端新样式与悬浮球跳转待用户现场确认；
+  - 远端服务端 `server/app/routes/pages.py` 尚未同步扩展 `tag_ids`/`ratings`/卡片摘要与 `facets` 字段及部署新版 `server/static/`（待用户确认本地样式满意后统一同步上线）。
+
+#### 会话补充
+
+- 2026-12-05 · `web-card-backdrop-and-fab-filters`：按用户手机端实测反馈继续打磨网页端（`web/src/App.tsx`、`web/src/styles.css`）：①为列表卡片补齐与扩展 `PageCard` 一致的模糊旋转站点图标背景（`.lm-site-backdrop`：`blur(12px) saturate(1.2)` + `rotate(-12deg)` + 渐变遮罩，同时将卡片站点图标容器对齐为 `28×28` 圆角方框）；②移除主页顶部的常驻搜索与筛选区，将「搜索与筛选」收拢进主页右下角悬浮球二层滚动抽屉（默认收起，仅主页悬浮球显示，进入文章详情页自动消失；有筛选生效时主页状态行与悬浮球角标同步提示）。`npm run build:web` 通过，本地 Vite 预览服务（5178）已热更新生效。本轮仅网页端样式与交互调整，无插件功能改动，版本保持 `0.3.73`，不重建 `dist`；手机端现场视觉与操作确认待用户反馈。
+- 2026-12-05 · `server-facet-api-docs-commit-and-deploy`：用户确认网页端新样式满意后完成全量收尾与上线：①补齐服务端 `server/app/routes/pages.py`、`server/app/services/pages.py`、`server/app/repositories/base.py` 与 `server/app/repositories/sqlite_repo.py`，在 `/api/pages` 中返回卡片摘要字段（`favicon`、`rating`、`comment`、`annotationCount`、`videoMarkCount`、`noteCount`、`hasArticle`）并支持多标签 `tag_ids`、评分 `ratings` 与实时 `facets` 计数（服务端 pytest **14/14 全部通过**）；②新增本地网页样式调试文档 `doc/web-local-preview.md`，沉淀后续本地 `_WebCollection` + 手机局域网热更新调样式与上线流程；③将未提交改动按主题拆分为 5 个 commit（`b373096`、`580b722`、`51adbf2`、`800f8bb` 及本轮演进记录提交）并推送至 `origin/master`；④将最新 `server/app/` 与 `server/static/` 同步至 `liserverlite` 并重启 `localmark-api.service`（`active`），本机与公网 `https://localmark.humensmoc.com/api/health` 返回 `{"ok":true,"service":"localmark-api"}`，首页已提供最新静态产物 `index-CZdKi9EN.js`。本轮无插件功能改动，版本保持 `0.3.73`，不重建 `dist`；公网手机/桌面端登录实测新版网页效果待用户现场确认。
+
+### 0.3.72 · 2026-12-05 · 服务端升级三阶段全篇一致 DeepSeek 整理管线，前端支持完整文章结构渲染与原字幕/整理稿高亮严格分离
+
+- 原因：用户确认新版视频文字稿整理方案与规则：①解决分块整理跨段语言与术语不一致，采用「全局预扫描 → 带一致性约束分块精整 → 最终汇总头部」三阶段管线；②制定首版去机翻腔与去口语赘词/单词重复规则（如删去「这个」「那个」「就是说」等口癖并合并口吃重复），无论原文中英文统一输出自然流畅的纯简体中文；③采用仓库既有完整成稿格式（`摘要`、`关键词`、`章节目录`、`核心观点`、`整理说明`、`---`、`正文` + `### 01. 章节标题（MM:SS）` + 多人访谈 `**说话人**`）；④永远同时保留原文与整理文字版，原字幕高亮与整理文字版高亮各自独立互不串台。
+- 新增与改动：
+  - **服务端三阶段整理管线（`server/app/services/video_clean.py`、`server/tests/test_asr.py`）**：
+    - 第 1 步（`PREPASS_SYSTEM_PROMPT`）：全局预扫描字幕产出统一术语纠偏表、说话人清单、人称与语体规范及话题章节大纲（异常自动降级不阻断）；
+    - 第 2 步（`CHUNK_SYSTEM_PROMPT`）：逐块（240s）注入全局规范与上一块末尾上下文衔接（仅参考不重复输出），写入去机翻腔与去口语赘词/重复规则，统一输出纯简体中文、段首真实 `[MM:SS]`、`### 01. 章节标题（MM:SS）` 与多人 `**说话人**`；
+    - 第 3 步（`SUMMARY_SYSTEM_PROMPT`）：基于整理正文与术语表生成 `## 摘要`、`## 关键词`、`## 章节目录`、`## 核心观点`、`## 整理说明`，与 `---\n\n## 正文` 拼接（汇总异常时自动回退保留完整正文）；
+    - 扩展 `server/tests/test_asr.py` 验证 4 次分阶段调用（1 预扫描 + 2 分块含尾句衔接 + 1 汇总）与最终结构装配。
+  - **前端结构化渲染与高亮严格独立（`src/video-ai.ts`、`src/VideoTranscript.tsx`、`src/video-transcript.css`、`tests/video-ai.test.ts`）**：
+    - `parseCleanedParagraphs` 支持 `headingLevel`（`##` / `###` 含括号尾时间戳跳转）、`divider`（`---`）、`speaker`（`**说话人**`）与 `list`（可点击跳转的章节目录与加粗核心观点）；`buildCleanedSentences` 仅对带时间戳正文段映射播放进度，避免头部摘要被高亮为当前播放句；
+    - `VideoTranscript.tsx` 将 `marks` 拆分为 `subtitleMarks`（`trackId !== "deepseek-article"`）与 `articleMarks`（`trackId === "deepseek-article"`），时间轴字幕与整理文字版各自独立渲染高亮与色条；
+    - `buildVideoArticleSnapshot` 保留标题层级/分隔线/说话人/列表，整理稿高亮嵌入正文，原字幕高亮原样保留在文末 `## 原字幕摘录与批注`；同步更新 `src/video-ai.ts` 提示词副本并新增单元测试。
+- 从 `0.3.71` 递增至 `0.3.72`，同步 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json`，重建 `dist` 并部署 `server/app/services/video_clean.py` 至 `liserverlite` 重启 `localmark-api.service`。
+- 验证：`npm run build` 通过，`dist/manifest.json` 为 `0.3.72`；Vitest **33 个文件、298 项全部通过**；服务端 pytest **14 项全部通过**；`liserverlite` `localmark-api.service` `active`，公网 `https://localmark.humensmoc.com/api/health` 返回 `{"ok":true,"service":"localmark-api"}`。
+- 未验证：真实 Chrome 重载 `v0.3.72` 并刷新视频页后，现场触发「整理 / 重整」验证三阶段整理成稿质量（去口语重复/去机翻感）、目录跳转及原字幕与整理稿高亮独立效果待用户确认。
+
+### 0.3.71 · 2026-12-05 · 全屏阅读模式下移除当前播放句高亮与悬停样式
+
+- 原因：用户实测 `v0.3.70` 全屏阅读「整理文字版」截图反馈，全屏模式下相当于在当一篇文章阅读，不需要出现「当前播放到哪一句」的蓝色高亮以及鼠标悬停（hover）句子的橙色下划线样式。
+- 修复与改动：
+  - `src/video-transcript.css`：在 `.transcript.fullscreen` 下关闭 `.cue.active` 的当前播放句蓝色高亮（保留已标注句 `.cue.annotated` 与 `.cleaned-mark` 的用户高亮颜色及可读文字色），同时移除 `.cue:hover` / `.cue.hovered` / `.cue:focus-visible` 的下划线样式。
+  - `src/VideoTranscript.tsx`、`src/TranscriptParagraphs.tsx`：全屏态下不向整理句与原字幕句添加 `.active` / `.hovered` 类；进入全屏时自动清除悬停计时器与悬停状态，并将 `fullscreen` 传入 `TranscriptParagraphs` 禁止全屏态弹出悬停时间戳浮窗。
+  - `tests/transcript-paragraphs-hover.test.ts`：新增 1 项单元测试，验证全屏模式下不出现 `.active`、`.hovered` 及悬停时间戳浮窗。
+- 从 `0.3.70` 递增至 `0.3.71`，同步 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json` 并重建 `dist`。
+- 验证：`npm run build` 通过，`dist/manifest.json` 为 `0.3.71`；Vitest **33 个文件、297 项全部通过**。
+- 未验证：真实 Chrome 重载 `v0.3.71` 并刷新网页后，核验全屏阅读下当前句高亮与悬停样式已消失且划词高亮仍正常待用户现场确认。
+
+#### 会话补充
+
+- 2026-12-05 · `deepseek-clean-request-and-prompt-qa`：只读核查 `server/app/services/video_clean.py`、`server/app/routes/asr.py`、`src/video-ai.ts`、`src/background.ts`、`src/VideoTranscript.tsx` 与 `src/VideoWorkbench.tsx`，回答用户关于 DeepSeek 整理请求方式与提示词位置的问题：当前并非整视频单次请求，而是由服务端 `VideoCleanService._run_job` 按每 240 秒（4 分钟）切分字幕后逐段串行调用 `/chat/completions`（不足 4 分钟时仅 1 次请求），每段返回后执行 `normalize_chunk_timestamps` 吸附真实时间戳再拼接；系统提示词 `CHUNK_SYSTEM_PROMPT` 与 `user_prompt` 拼接逻辑在本地仓库可见，实际线上生效版本位于 `server/app/services/video_clean.py`（第 16–28 行、283–292 行，改动需部署服务端生效），`src/video-ai.ts`（第 406–418 行、444–454 行）保留有同源副本但当前扩展主流程已走服务端接口。本轮仅只读排查与机制说明，无插件功能改动，版本保持 `0.3.71`，不重建 `dist`。
+- 2026-12-05 · `video-clean-format-and-consistency-design`：只读调研用户 Obsidian 仓库既有整理文字稿（`Hermes 联合创始人访谈`、`对话米哈游策划`、`《Cairn》营销战役`、`数学家邓煜访谈` 及 `从 YouTube 原始英文字幕到中英混排采访稿的整理流程.md`）与服务端 `server/app/services/video_clean.py`，梳理既有成稿标准结构（`摘要`、`关键词`、`章节目录`、`核心观点`、`整理说明`、`正文`）并针对用户提出的「永远同时保留原文与整理文字版（高亮保留原文）」「分块整理跨段语言一致性」给出三阶段方案（前置全局术语/说话人/语体规划 + 分块带尾句衔接精整 + 最终汇总生成头部结构与校验）及 4 项待确认设计问题，待用户确认后再实施并部署服务端。本轮仅调研与方案确认，无插件功能改动，版本保持 `0.3.71`，不重建 `dist`。
+- 2026-12-05 · `web-local-preview-lan-server`：新增本地网页样式热更新预览脚本 `scripts/dev-web-local.mjs`，基于 Vite 开发服务器绑定 `0.0.0.0:5178` 并通过自定义中间件只读挂载本地 `/Users/ahs/Documents/快捷指令/_WebCollection`（`data/**/*.json`、`分类标签.json`、`media/`），模拟 `/api/me`、`/api/auth/*`、`/api/taxonomy`、`/api/pages`、`/api/pages/:id`、`/api/media/*` 及内存态 `/api/shares/*` 接口；已本地启动并通过本机与局域网接口核验（加载 420 条页面、31 个分类、112 个标签，`http://192.168.1.136:5178/` 返回 HTTP 200），支持电脑与手机同一局域网免上传实时调优 `web/src/` 样式。本轮仅新增本地开发预览脚本，无插件功能改动，版本保持 `0.3.71`，不重建 `dist`；手机端实际局域网打开效果待用户现场确认。
+
+### 0.3.70 · 2026-12-05 · 统一整理文字版时间戳与播放高亮为既有字幕样式，消除句间占位空白
+
+- 原因：用户实测 `v0.3.69` 截图反馈整理文字版中的内联时间戳（`opacity: 0` 占位）在句间造成大片空白且样式与原字幕不统一，要求段首时间戳、悬停时间戳和当前播放句高亮完全沿用既有 `TranscriptParagraphs` 样式。
+- 修复与改动：
+  - `src/VideoTranscript.tsx`、`src/video-transcript.css`：移除自造的 `.cleaned-ts` / `.cleaned-sent-ts` 内联占位按钮与 70 行重复样式，整理文字版直接复用 `.subtitle-paragraph`（左列 `.paragraph-time` 蓝色等宽数字时间 + 右列 `.paragraph-text`）、`.cue` / `.cue.active` / `.cue.hovered` 三段高亮与暖色下划线，以及缩小态下 **500ms 延迟显现的 `.cue-time-popup` / `.cue-time-button` 悬浮跳转时间戳**（不占任何正文宽度、句间零空白）；全屏模式自动切换单列（`.no-time`）并隐藏悬浮时间戳。
+- 从 `0.3.69` 递增至 `0.3.70`，同步 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json` 并重建 `dist`。
+- 验证：`npm run build` 通过，`dist/manifest.json` 为 `0.3.70`；Vitest **33 个文件、296 项全部通过**。
+- 未验证：真实 Chrome 重载 `v0.3.70` 并刷新网页后现场核验整理文字版与原字幕视觉一致性及 500ms 悬浮时间戳体验待用户确认。
+
+#### 会话补充
+
+- 2026-12-05 · `clean-existing-native-subtitle-highlights-qa`：只读核查 `src/VideoTranscript.tsx` 与 `src/video-ai.ts`，回答用户在 B 站原生字幕上已做高亮和批注后点击「整理」（DeepSeek 整理）会发生什么：原始字幕与既有标注数据完全保留，整理后新增「时间轴字幕 | 整理文字版」视图切换，切回「时间轴字幕」原高亮与批注原样存在；但在「整理文字版」中旧标注依赖字面精确匹配（`p.text.indexOf(quote)`），经 DeepSeek 纠错（如截图中的 `A证架构`、`cloud code`）或补标点后不会在整理稿正文中自动亮起，且整理文字版当前不直接展开段落下方批注卡片；上传云端时 `buildVideoArticleSnapshot` 会将未命中正文的旧标注统一兜底附在文末「其他视频摘录与批注」中不丢失。本轮仅机制核查与问答，无插件功能改动，版本保持 `0.3.70`，不重建 `dist`。
+
+### 0.3.69 · 2026-12-05 · 通用整理/重整入口、非中文自动译中、整理稿按标点分句时间戳与播放高亮（全屏自动隐藏时间戳）
+
+- 原因：用户提出四项体验升级：①需要一个通用的整理/重新整理按钮，覆盖已有官方字幕（含 YouTube/GDC 英文视频）以及此前仅识别未整理的视频；②非中文视频（如英文、日文）整理时默认意译为自然流畅的简体中文（保留必要专业英文术语）；③整理稿内增加按标点分句的时间戳映射，并支持随视频播放进度自动高亮当前句及居中定位；④时间戳仅在缩小版悬浮窗显示，全屏精读模式下自动隐藏所有时间戳保持纯净阅读。
+- 新增与改动：
+  - **非中文自动译中规则（`server/app/services/video_clean.py`、`src/video-ai.ts`）**：更新 `CHUNK_SYSTEM_PROMPT`，要求英文/日文等非中文原始字幕自动准确意译为简体中文并按 20–35 秒自然段段首打真实时间戳整理（保留专业英文术语）。
+  - **按标点分句时间戳映射与播放高亮（`src/video-ai.ts`、`src/VideoTranscript.tsx`、`src/video-transcript.css`）**：
+    - 新增 `buildCleanedSentences` 与 `activeCleanedSentenceId`：在每个 20–35 秒真实段落区间 `[p.time, nextTime]` 内按标点（`。！？!?；;`）分句并按字符长度单调映射每句 `[start, end]`（兼容中文原稿与英译中整理稿）；
+    - 整理文字版视图实时响应 `playbackTime` 为当前播放句添加 `.cleaned-sentence.active` 蓝色高亮，定位/持续跟随按钮同步支持滚动到当前整理句；划词标注自动绑定命中句子的精确 `start` 秒数；
+    - 缩小版悬浮窗保留段首时间戳及句级悬停跳转时间戳，进入全屏模式后通过 CSS 自动隐藏全部时间戳标签（`.cleaned-ts` / `.cleaned-sent-ts`）。
+  - **通用整理/重整按钮（`src/VideoTranscript.tsx`）**：悬浮窗底部「下载字幕」旁新增「整理 / 重整」按钮，任意有字幕的视频均可一键触发服务端异步 DeepSeek 整理并在完成后自动切至整理文字版视图。
+  - **单元测试（`tests/video-ai.test.ts`）**：新增按标点分句时间戳映射与播放高亮定位单测。
+- 从 `0.3.68` 递增至 `0.3.69`，同步 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json`，重建 `dist` 并部署 `server/app/services/video_clean.py` 至 `liserverlite` 重启 `localmark-api.service`。
+- 验证：`npm run build` 通过，`dist/manifest.json` 为 `0.3.69`；Vitest **33 个文件、296 项全部通过**；服务端 pytest **14 项全部通过**；`liserverlite` `localmark-api.service` `active`。
+- 未验证：真实 Chrome 重载 `v0.3.69` 并刷新 B 站/YouTube 页面（确认网页脚本同步更新至 `v0.3.69`）后现场核验通用整理按钮、英译中、整理稿随播放高亮及全屏隐藏时间戳效果待用户确认。
+
+### 0.3.68 · 2026-12-05 · 修复 DeepSeek 整理孤立代理项 JSON 400 报错，并将 DeepSeek 整理迁至服务端异步任务（切页/关侧栏不中断）
+
+- 原因：用户在 `v0.3.67` 对 `BV1Py1uzPECY` 语音识别成功后点击「整理：未整理」，DeepSeek 返回 `HTTP 400: Failed to parse the request body as JSON: messages[1].content: unexpected end of hex escape`（根因是 `description.slice(0, 600)` 截断了含 Emoji 的 4 字节 UTF-16 代理项对，留下孤立高代理项 `\uD83D`，被 DeepSeek 严格 JSON 解析器拒绝）；同时用户确认将 DeepSeek 整理迁至 `liserverlite` 跑后台异步任务，彻底解决切标签页或关闭侧边栏中断整理的问题。
+- 修复与改动：
+  - **服务端异步整理接口（`server/app/services/video_clean.py`、`server/app/routes/asr.py`、`server/app/main.py`）**：新增 `POST /api/asr/clean-jobs`（`202`）与 `GET /api/asr/clean-jobs/{job_id}`（登录鉴权 + 用户隔离），在服务器后台线程池中完成 4 分钟分块 DeepSeek 20–35 秒段首打标整理与真实时间戳吸附校验，内建 `sanitize_text` 剥离孤立 UTF-16 代理项与控制字符。
+  - **扩展端代理项清洗与异步任务自动续接（`src/video-ai.ts`、`src/background.ts`、`src/VideoWorkbench.tsx`）**：新增 `sanitizeForJson` 与按码点安全截断的 `safeCodePointSlice`；`background.ts` 新增 `video-clean-start` / `video-clean-poll`；`VideoWorkbench.tsx` 改由服务端异步跑 DeepSeek 整理并将进行中的 `jobId` 持久化至 `chrome.storage.local`，切标签页或关闭侧边栏后服务端照常完成，重新打开侧边栏自动续接进度并拉回结果。
+  - **单元测试（`tests/video-ai.test.ts`、`server/tests/test_asr.py`）**：新增含 Emoji 截断与孤立代理项清洗单测，以及服务端 `clean-jobs` 生命周期与代理项清洗测试。
+- 从 `0.3.67` 递增至 `0.3.68`，同步 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json`，重建 `dist` 并部署 `server/app/` 至 `liserverlite` 重启 `localmark-api.service`。
+- 验证：`npm run build` 通过，`dist/manifest.json` 为 `0.3.68`；Vitest **33 个文件、295 项全部通过**；服务端 pytest **14 项全部通过**；`liserverlite` `localmark-api.service` `active`，本机与公网 `/api/asr/clean-jobs` 路由在线响应。
+- 未验证：真实 Chrome 重载 `v0.3.68` 后在 `BV1Py1uzPECY` 点击「整理：未整理」并切页/关侧栏验证服务端后台完成与自动续接待用户现场确认。
+
+### 0.3.67 · 2026-12-04 · 修复悬浮窗全屏被 B 站播放器遮挡、精简侧栏为单行三状态胶囊并补齐整理偏移定位与提示
+
+- 原因：用户实测 `v0.3.66` 反馈三项体验问题及两项疑问：①点击「全屏」后悬浮窗被 B 站播放器与顶栏压住（根因是 `#localmark-video-transcript` 挂载在 `.right-container` 内部，受父级层叠上下文限制）；②`Ctrl+B` 侧边栏「视频文字版工作台」卡片元素过多，只需保留一行显示「字幕 / 整理 / 云端」三项状态即可；③DeepSeek 整理期间应给出明确「请保持侧边栏打开」提示；④希望消除整理稿内同段重词高亮错位；⑤排查本机 SSH 连不上 `47.79.19.22`。
+- 修复与改动：
+  - `src/VideoTranscript.tsx`、`src/video-transcript.css`：全屏态改为启用浏览器原生 Top Layer（`popover="manual"` + `showPopover()` + `::backdrop` 遮罩），彻底跳出 B 站/YouTube 父级层叠上下文，保证全屏面板与标注弹窗完整浮于视频播放器与顶栏之上；整理文字版划词时改用 `Range` 记录段内精确字符偏移（`to.index`），回显优先按精确偏移匹配，解决同段相同短词高亮错位问题。
+  - `src/VideoWorkbench.tsx`：去掉标题栏、「刷新状态」与底部重复按钮行，精简为**单行三个可点击状态胶囊**（`字幕` / `整理` / `云端`），整理进行中展示醒目提示「整理期间请保持侧边栏打开，关闭会中断任务（约 20–30 秒）」。
+- 排查结论（SSH 连通性）：`route -n get 47.79.19.22` 确认当前流量经 Clash TUN（`utun8` / `198.18.0.1`）转发，机场节点拦截 22 端口导致连接在握手前被关闭；`https://localmark.humensmoc.com/api/health` 正常响应说明 `liserverlite` 在线。建议在 Clash 加 `IP-CIDR,47.79.19.22/32,DIRECT` 或临时关 TUN，且使用 `ssh root@47.79.19.22`（不加 `:22`）。
+- 从 `0.3.66` 递增至 `0.3.67`，同步 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json` 并重建 `dist`。
+- 验证：`npm run build`（`tsc --noEmit` + Vite 构建）通过，`dist/manifest.json` 为 `0.3.67`；Vitest **33 个文件、294 项全部通过**。
+- 未验证：真实 Chrome 重载 `v0.3.67` 后核验 B 站全屏 Top Layer 覆盖效果与单行三状态胶囊体验待用户现场确认。
+
+#### 会话补充
+
+- 2026-12-05 · `deploy-asr-sensevoice-to-liserverlite`：用户配置 Clash 对 `47.79.19.22` 直连后恢复 SSH 连通，完成阶段 2 服务端 ASR 全量部署上线：将 `server/app/`（含 `routes/asr.py`、`services/asr.py`、`config.py`、`main.py`）与 `server/scripts/setup_asr_models.sh` 同步至 `liserverlite:/opt/apps/localmark/`；在远端安装 `sherpa-onnx 2.0.3`、`soundfile 0.14.0`、`numpy 2.2.6`、`yt-dlp 2026.10.21`、`ffmpeg 4.4.2`（软链 `/usr/local/bin/yt-dlp`）并下载 `SenseVoice-Small (int8)`（229 MB）与 `silero_vad.onnx`（629 KB）至 `/opt/apps/localmark-data/asr-models/`；重启 `localmark-api.service`。验证：`localmark-api.service` `active`，本机 `/api/health` 返回 `ok:true`，本机 `/api/asr/jobs` 鉴权返回 `401`，公网 `https://localmark.humensmoc.com/api/asr/jobs` 路由在线响应，服务器磁盘剩余 11 GB。本轮仅远端部署，无插件代码改动，版本保持 `0.3.67`，不重建 `dist`；真实浏览器端点击「服务器语音识别」端到端实测待用户现场验证。
+- 2026-12-05 · `fix-server-bilibili-asr-412-and-cdn-mirror`：用户实测 `BV1Py1uzPECY` 点击「服务器语音识别」报错 `Deprecated Feature: Support for Python version 3.10 ... | HTTP Error 412: Precondition Failed`。排查确认根因并非 Python 3.10（仅为 `yt-dlp` 警告），而是 B 站对云主机 IP 返回了网页/`view` 接口 412 风控，且对香港 IP 下发的 `upos-sz-mirrorcosov` / `akamaized` 海外节点返回 567/403。修复 `server/app/services/asr.py`：B 站链接优先直连免 412 的 `x/player/pagelist` + `x/player/playurl` 获取最低码率 DASH 音频，并将签名 URL 优先切换至实测可用的主干镜像（`upos-sz-mirrorali` / `mirrorcos` / `estgcos`），同时给 `yt-dlp` 兜底加上 `--no-warnings` 过滤 Python 3.10 警告。本地服务端 pytest 13 项全部通过；已同步部署至 `liserverlite` 并重启 `localmark-api.service`（`active`）；真机实测 `BV1Py1uzPECY`（695.9s）总耗时 **93.5s**（解析 0.1s + 音频下载 3.5s + 转码 2.4s + SenseVoice 2 核识别 86.9s），成功产出 48 段中英字幕。本轮仅服务端修复与部署，无插件代码改动，版本保持 `0.3.67`，不重建 `dist`。
+- 2026-12-05 · `asr-vs-deepseek-interruption-qa`：向用户澄清两步任务的中断边界与解决方向：①「服务器语音识别」在 `liserverlite` 后台执行，切标签页/关侧边栏甚至关页面都不会打断服务端计算，且服务端按 `(user_id, video_key)` 去重缓存 1 小时，重新打开视频再点一次即可复用进度或秒拿结果（后续若持久化 `jobId` 可自动续轮询）；②之前提示会中断的是「DeepSeek 整理文字版」，因其直接在 `sidepanel.tsx` 内发起请求，关闭侧边栏或切到别的标签页会卸载组件并中断未完成分块（仅把 Chrome 切后台去用其他软件不会断）；给出彻底防中断的两种方案（服务端异步 `/api/video/clean-jobs` 或扩展 `offscreen`/后台保活，待定/未实现）。本轮仅机制说明，无代码改动，版本保持 `0.3.67`，不重建 `dist`。
+
+### 0.3.66 · 2026-12-04 · 视频三步文字版工作台（服务器 SenseVoice 语音识别 + DeepSeek 20–35s 段首打标整理 + 悬浮窗全屏缩放标注）
+
+- 原因：落地两阶段视频文字版方案——让无官方字幕轨的视频也能通过服务端 SenseVoice-Small (int8) 语音识别获取字幕，所有视频（官方字幕或识别字幕）均可在插件侧直接调用 DeepSeek 按 20–35 秒自然段段首打真实时间戳整理为完整文字版，在右侧悬浮窗全屏精读并直接划词标注，满意后再上传同步至云端 `page.article`。
+- 新增与改动：
+  - **DeepSeek 设置与 20–35 秒分块整理引擎（`src/video-ai.ts`、`src/VideoAiSettings.tsx`、`src/settings.tsx`）**：
+    - 设置页新增「视频文字版整理与语音识别」配置块（DeepSeek API Key、模型默认 `deepseek-chat`、API 地址、可选自定义 ASR 服务地址、整理后自动上传开关；Key 仅存本机浏览器 `chrome.storage.local`）。
+    - 实现 `chunkCues`（默认 4 分钟分块）、`cleanTranscriptWithDeepSeek`、`normalizeChunkTimestamps`（严格吸附至真实字幕时间戳集合并强制单调递增，杜绝时间幻觉）、`parseCleanedParagraphs` 及 `buildVideoArticleSnapshot`（将 `[MM:SS]` 转为可点击 B 站/YouTube 跳转链接并自动合入 `==高亮==` 与 `> [!note]` 批注）。
+  - **`Ctrl+B / Cmd+B` 原生侧边栏三步视频工作台（`src/VideoWorkbench.tsx`、`src/sidepanel.tsx`）**：
+    - 视频页自动呈现「1. 字幕（官方 / 语音识别 / 未获取）→ 2. 整理（未整理 / 整理中 / 已整理字数）→ 3. 云端（未上传 / 待上传 / 已同步）」三步状态条；支持「语音识别生成字幕」、「DeepSeek 整理文字版」、「全屏精读与标注」、「侧栏预览（点时间戳跳视频）」与「上传到云端」。
+  - **右侧视频悬浮窗全屏缩放与整理稿直接标注（`src/VideoTranscript.tsx`、`src/video-transcript.css`）**：
+    - 标题栏新增「全屏 / 还原」按钮（支持 `Esc` 退出）及全屏态文字缩放（`A-` / `A+`，85%–145%，居中 820px 宽屏精读）；
+    - 新增「时间轴字幕 | 整理文字版」视图切换，支持在整理文字版上直接划词弹出选色/批注浮窗，自动绑定该段真实段首时间戳并原位高亮回显、点击 `[MM:SS]` 控制视频跳转；
+    - 无官方字幕卡片新增「服务器语音识别」按钮，并接入后台 IndexedDB 缓存（`video:asr:<videoKey>` / `video:draft:<videoKey>`）与跨页面同步消息（`src/background.ts`）。
+  - **服务端 SenseVoice 异步语音识别接口（`server/app/services/asr.py`、`server/app/routes/asr.py`、`server/app/config.py`、`server/app/main.py`、`server/scripts/setup_asr_models.sh`）**：
+    - 新增 `POST /api/asr/jobs`（`202`）与 `GET /api/asr/jobs/{job_id}`（需登录鉴权 + 用户隔离 + 拒绝内网 SSRF）；单任务串行队列（并发=1）+ 空闲 5 分钟自动卸载 ONNX 模型释放内存，适配 `liserverlite` 2 核 4G 配置；附一键模型与依赖安装脚本 `server/scripts/setup_asr_models.sh`。
+  - **单元测试（`tests/video-ai.test.ts`、`server/tests/test_asr.py`）**：新增 4 项前端单测与 1 项后端 ASR 生命周期/鉴权/隔离测试。
+- 从 `0.3.65` 递增至 `0.3.66`，同步 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json` 并重建 `dist`。
+- 验证：
+  - `npm run build`（`tsc --noEmit` + Vite 构建含 Chromium 非字符清洗）通过，`dist/manifest.json` 为 `0.3.66`。
+  - Vitest：**33 个文件、294 项全部通过**（含新增 `tests/video-ai.test.ts` 4 项）。
+  - 服务端 pytest：**13 项全部通过**（含新增 `server/tests/test_asr.py`）。
+- 未完成与未验证：
+  - 服务端新代码（`server/app/routes/asr.py`、`server/app/services/asr.py`）与 `server/scripts/setup_asr_models.sh` 尚未部署至远端 `liserverlite`（当前本机 SSH 22 端口被远端断开，需网络/SSH 通畅后同步代码、跑一次安装脚本并重启 `localmark-api.service`）。
+  - 真实 Chrome 重载 `v0.3.66` 后在 B 站/YouTube 页面实测设置页填 Key、侧边栏三步工作台、DeepSeek 整理、悬浮窗全屏缩放标注及服务器 ASR 待用户现场验证。
+
+### 0.3.65 · 2026-12-04 · 字幕悬停时间戳增加 500ms 延迟显现，并实测 DeepSeek 成文时间戳打标
+
+- 原因：用户反馈视频侧边栏字幕每当鼠标划过（hover）时，跳转时间戳浮窗（如 `0:11`）会立刻弹出造成阅读干扰，希望加入常规的悬停延迟时间；同时希望评估在 DeepSeek 整理原始字幕成文后，保留细粒度时间锚点（如每 10 秒 vs 按段落）的可行性与实测准确率。
+- 改动：
+  - `src/TranscriptParagraphs.tsx`：新增 `HOVER_SHOW_DELAY_MS = 500` 与 `HOVER_HIDE_DELAY_MS = 140`，新增 `scheduleShow` 与 `cancelShow` 控制悬停延迟：
+    - 浮窗未打开时，鼠标移入/划过字幕需在同一句停留满 `500ms` 才弹出跳转时间戳，快速划过、提前移出或按下划词选区均立即取消定时器，不再闪烁干扰阅读；
+    - 浮窗已打开时，鼠标直接移到相邻字幕沿用行业常见 warmup 体验立即切换时间戳，移出后保留 `140ms` 隐藏缓冲方便移动鼠标点击时间戳按钮；
+    - 键盘聚焦（`onFocus`）与显式点击（`onClick`）仍即时显示，保留无障碍操作体验。
+  - `tests/transcript-paragraphs-hover.test.ts`：新增 3 项单元测试，覆盖 `500ms` 延迟显现与提前移出取消、划过重置与已开态即时切换、以及键盘聚焦即时显现。
+- DeepSeek 成文时间戳打标实测（调研，未改插件功能）：
+  - 以 `BV1BJyDzqEdX` 原始 `bcut-asr` 字幕前 2 分 25 秒（`00:00–02:25`，84 条字幕）调用 `deepseek-v4-flash` 实测两种密度：①「每 ~10 秒行内打标」产出 16 处标记（均距 9.3s，8–10s），16/16 严格命中原字幕真实时间戳、0 幻觉且逐条对齐准确，但行内频繁插标会打断阅读流（甚至偶发劈开半句）；②「按自然段（~20–35 秒）段首打标」产出 6 处标记（均距 24.0s，19–28s），6/6 精准命中原时间戳、0 幻觉且正文阅读完全流畅。
+  - 实测同时发现思考模型（`deepseek-v4-pro[1m]`）在 `max_tokens=4096` 时可能把额度全耗在 thinking tokens 上导致无正文输出，长视频落地宜采用 3–5 分钟分块 + 真实时间戳集合/单调性后置校验。
+- 从 `0.3.64` 递增至 `0.3.65`，同步 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json` 并重建 `dist`。
+- 验证：
+  - `npm run build`（`tsc --noEmit` + Vite 构建）通过，`dist/manifest.json` 版本为 `0.3.65`。
+  - Vitest：`tests/transcript-paragraphs-hover.test.ts` **3 项全部通过**，加上前序全量测试总计 **32 个文件、290 项全部通过**。
+- 未验证：真实 Chrome 在 `chrome://extensions/` 重新加载 `v0.3.65` 并刷新 B 站/YouTube 页面后，确认侧边栏底部显示 `v0.3.65` 及 500ms 悬停延迟体感待用户现场确认。
+
+#### 会话补充
+
+- 2026-12-04 · `localmark-video-3step-pipeline-architecture`：回应用户关于将「获取字幕（官方 / 本地音频识别）→ 插件内 DeepSeek 整理并直接预览 → 上传同步到云端」集成进 LocalMark 右侧视频悬浮窗（`VideoTranscript.tsx`）的可行性与总体架构设计（待定/未实现）。明确技术边界：①DeepSeek 整理与本地预览、云端同步均可直接在插件内实现（设置页配置 Key，由 `background.ts` 调用 DeepSeek API，结果存 `page.article`，悬浮窗新增「时间轴字幕 / 整理文字版」视图切换与三步状态条）；②无官方字幕时的本地音频抽取与 `SenseVoice-Small (int8)` 识别需通过一个极轻量本地伴生 HTTP 服务（`http://127.0.0.1:17890`，`yt-dlp` + `ffmpeg` + `sherpa-onnx` + Silero VAD，异步 `jobId` 轮询避开 MV3 Service Worker 30s 休眠）供插件调用，并按 `videoKey` 缓存识别结果至 IndexedDB，长视频（>30 分钟）按 15 分钟自动分块整理。核对五处版本源已被并行任务推进至 `0.3.65`；本轮仅方案设计，无插件功能改动，不升版、不重建 `dist`。
+- 2026-12-04 · `sidepanel-video-workbench-and-liserverlite-asr-feasibility`：按用户收敛方向核查两项事实并更新架构方案（待定/未实现）：①检索 `src/settings.tsx`、`src/TranscriptSettings.tsx`、`src/CloudSettings.tsx`、`src/HighlightSettings.tsx` 确认 LocalMark 设置页当前尚未内置 DeepSeek/LLM API Key 配置项（需新增）；②查阅 2026-11-28/11-30 对话日志核实远端主力机 `liserverlite`（`47.79.19.22`，阿里云香港轻量 2 核 4G / 50G 盘余约 17G，200M 峰值不限流；旧机 `47.243.182.104` 已迁完待释放；本机当前 SSH 22 端口被远端断开未实时连入），评估将 `yt-dlp` + `ffmpeg` + `sherpa-onnx` `SenseVoice-Small (int8)`（单任务并发 + 空闲自动卸载模型，占盘 <400 MB、峰值内存 500–700 MB、2 核估算 16 分钟视频约 50–80s）直接挂进 `liserverlite` 现有 `localmark-api` 完全可行且彻底免去各电脑装本地伴生服务，同时香港节点兼顾 B 站与 YouTube 无墙直连及 DeepSeek API 畅通；③交互载体改为放在 `Ctrl+B / Cmd+B` 原生侧边栏（`sidepanel.tsx`）的视频三步工作台（字幕获取 → 插件内 DeepSeek 整理与预览 → 上传云端），右侧悬浮窗保持纯粹。本轮仅方案评估与只读核查，无插件功能改动，版本保持 `0.3.65`，不重建 `dist`。
+- 2026-12-04 · `video-workbench-plan-add-20s-timestamps-and-fullscreen`：按用户要求将两项新需求并入视频三步工作台实施方案（待定/未实现）：①DeepSeek 整理采用另一会话实测通过的「按自然段 20–35 秒段首打真实时间戳」方案（3–5 分钟分块整理 + 真实时间戳集合与单调性后置校验，同步 `page.article` 时自动转为可点击跳转链接）；②右侧悬浮窗（`VideoTranscript.tsx`）增加「全屏 / 缩放还原」切换（宽屏居中舒适排版、`Esc` 退出）以及「时间轴字幕 / 整理文字版」视图切换，支持在全屏与整理文字版上直接划词高亮、写批注并自动绑定该段真实时间戳与回显同步。本轮仅方案细化，无插件功能改动，版本保持 `0.3.65`，不重建 `dist`。
 
 ### 0.3.64 · 2026-12-01 · 全文抓取支持中英双语翻译保留，Web 端默认打开全文、支持亮暗主题与手机/PC 响应式适配
 
@@ -33,7 +196,12 @@
 
 - 2026-12-01 · `webcollection-source-distribution-analysis`：统计分析本地 `D:/Software/ObsidianSyncVault/快捷指令/_WebCollection/data/` 全部 404 篇留档 JSON（206 个独立域名 / 合并子域后 196 个站点，共 710 条正文标注 + 94 条视频标注，123 篇有正文/视频标注、191 篇有整页评语、150 篇纯书签）。梳理按页面数与按标注数的来源网站 Top 分布，并从两批历史集中导入（`2024-12` 89 篇前端案例与 `2026-09-16` 97 篇建库导入）、核心专业主题（游戏设计/营销/叙事 + 前端 + AI）、中英文内容生态差异（中文集中于知乎/B站/公众号三大平台、英文分散于独立博客与智库）、阅读目的分化及 LocalMark 视频标注功能演进五个维度解释分布成因。核对五处版本源一致为 `0.3.64`；本轮仅只读数据分析，无插件功能改动，版本保持 `0.3.64`，不重建 `dist`。
 - 2026-12-01 · `git-commit-push-v0.3.55-to-v0.3.64`：在 `cloud-storage` 分支提交并推送 `v0.3.55` 至 `v0.3.64` 累计改动至 `origin/cloud-storage`（云端本地镜像增量同步与僵尸句柄防护、分享链接插件原位接管与一键导入、带标注与双语翻译的全文抓取、Chromium 非字符构建清洗、Web 端默认全文/亮暗主题/响应式适配及 `dist/`、`server/static/` 构建产物）。本轮仅 Git 提交与推送，无插件功能改动，版本保持 `0.3.64`，不重建 `dist`。
+- 2026-12-04 · `antigravity-orchestrator-and-sidebar-qa`：解答 Antigravity 的 Orchestrator 双模型（规划+执行）模式用途，结合用户 2026-11 月报（1260 回合）及 2026-12-01 至 12-04 对话日志（332 回合：约 44% 无文件改动、29% 1–2 文件小改、26% 3+ 文件开发重构）评估其与 Gemini 4 Neon Medium 在 token/配额消耗与速度上的差异并给出按任务切换建议；同时说明侧边栏仅显示 Running/Idle 是因分组方式切为 Status，可通过 Running 右侧筛选/分组图标切回 Project/Workspace 并通过该入口或 `File -> Open Folder` 打开新文件夹。本轮仅工具使用咨询（期间并行任务已将本地仓库更新至 `0.3.64`），无插件功能改动，不升版、不构建、不运行产品测试。
 - 2026-12-01 · `git-merge-cloud-storage-to-master`：将 `cloud-storage` 分支（`d8c6beb`，含 `v0.3.54`–`v0.3.64` 全部改动）快进合并至主分支 `master` 并推送至 `origin/master`。本轮仅分支合并与推送，无插件功能改动，版本保持 `0.3.64`，不重建 `dist`。
+- 2026-12-04 · `no-subtitle-video-asr-research-and-benchmark`：结合用户截图（B 站无官方字幕轨视频 `BV1BJyDzqEdX` 16 分 37 秒，含画面内嵌硬字幕，LocalMark 侧边栏 `v0.3.64` 提示字幕暂不可用）复核 Vault 既有调研（`Meta/Bilibili 视频文本内容获取方案调研.md` 与 `2026-06-24` `video-captions` 实测），并在本机 Apple M2 上以 `BV1BJyDzqEdX` 实测四类无官方字幕提取方案：①仅下载 66kbps 音频流（`yt-dlp -f 30216`、绕过代理、免 Cookie）仅 7.8 MiB / 11.45s；②`bcut-asr`（必剪云端免费接口）默认因缺 UA 报 HTTP 412，补 `User-Agent: Bilibili/1.0.0` 后 9.64s 完成（103x 实时、575 段细粒度时间轴、中文最准但属非官方逆向接口且英文专有名词偶有漂移）；③`sherpa-onnx` + `SenseVoice-Small (int8)` + Silero VAD 纯 CPU 推理 24.36s（41x 实时、模型 228MB、跨平台不挑显卡，但无 prompt 提示词，英文词漂移较明显且需调小 VAD 分段上限）；④`mlx-whisper` + `whisper-small-mlx`（65.52s、15.2x 实时、166 段，加 `initial_prompt` 精准命中截图句但中文同音词偏多）与 `whisper-large-v3-turbo-q4`（纯推理约 80s、中英专有名词最佳，但默认 30s 窗口合并为 47 段且出现 1 处重复幻觉）。同时对比商用云端 API（SiliconFlow `SenseVoiceSmall` / Groq `whisper-large-v3-turbo`）与画面硬字幕 OCR，提出面向 LocalMark 的「`yt-dlp` 抽音频 → 多引擎 ASR → 标准 `{start, end, text}[]` 回传」通用按需接入架构（待定/未实现）。核对五处版本源一致为 `0.3.64`；本轮仅方案调研与外部实测，无插件功能改动，不升版、不重建 `dist`。
+- 2026-12-04 · `video-transcript-deepseek-article-pipeline-qa`：确认上轮四套 ASR 实验文本（`exp1_mlx_small.json`、`exp2_bcut.json`、`exp3_mlx_turbo_q4.json`、`exp4_sensevoice.json`）均完整保留；核对 LocalMark 现有 `ArticleSnapshotSchema`（`src/model.ts`）与 Web 端「全文」阅读器（`v0.3.62`–`v0.3.64`），说明视频文字版可直接复用同一 `page.article` 同步与渲染链路——由服务端持有 `DEEPSEEK_API_KEY`（经 `server/.env`），将 B 站/YouTube 原始字幕或 ASR 结果结合视频标题/简介交给 `deepseek-chat` 整理为带章节与时间戳链接的干净 Markdown 写入 `page.article`（待定/未实现）。核实当前环境无 `DEEPSEEK_API_KEY`，提示用户可通过本地文件（避免明文写入对话日志）提供 Key 后对实验文本实测 DeepSeek 整理效果。本轮仅方案说明与环境核查，无插件功能改动，版本保持 `0.3.64`，不重建 `dist`。
+- 2026-12-04 · `deepseek-4way-asr-cleanup-benchmark`：使用用户提供的临时 DeepSeek API Key，将上轮 `BV1BJyDzqEdX`（16 分 37 秒）四路 ASR 实验结果分别生成带可点击时间戳的原始字幕 Markdown，并统一以视频标题/UP 主/简介为上下文并行调用 `deepseek-chat` 整理为完整文字版 Markdown，全部归档至 Vault 目录 `Meta/bilibili video content/BV1BJyDzqEdX-ASR与DeepSeek整理实测/`（含 `00-实验总览与对比报告.md`、4 份原始字幕与 4 份整理稿，共 9 个文件）。实测 4 路整理均在 21.6–22.6s 完成且全部 `finish_reason=stop`（产出约 9,100–9,300 字，单次成本约 ¥0.023–¥0.034）；DeepSeek 将 `bcut-asr` 与 `SenseVoice-int8` 原本的专有名词错识（如 `拍摄环境`/`拍送环境`→`Python 环境`、`狗模式`→`Go 模式`、`open core`→`OpenClaw`、`黄人寻`→`黄仁勋`、`技能苦`→`技能库`）全部自动纠偏，证明「高速轻量 ASR（`bcut-asr` 或本地 `SenseVoice-int8`）+ `deepseek-chat` 整理」可实现 1 分钟内端到端、约 2–3 分钱产出可直接喂入 `page.article` 的高质量视频文字版。本轮仅外部实测与文档归档，无插件功能改动，版本保持 `0.3.64`，不重建 `dist`。
+- 2026-12-04 · `asr-speed-and-residual-diff-audit`：回答用户关于「免费本地算力最快方案」及「原始 ASR 质量是否影响 DeepSeek 最终整理质量」的问题：逐段交叉核验 4 份 DeepSeek 整理稿（`11`–`14`），确认①纯本地免费方案中 `sherpa-onnx` + `SenseVoice-Small (int8)` 最快（纯 CPU 25.07s，比 `mlx-small` 快 2.6 倍、比 `mlx-turbo-q4` 快 3.2 倍且跨平台不挑显卡）；②约 90%–95% 的逻辑、论点与阅读体验四份几乎一致，但当原始 ASR 把词听成“上下文里也说得通的合法词或数字错位”时 DeepSeek 无法凭空纠偏（如 `bcut-asr` 的 `自动化`→`动画`、`mlx-small` 的 `Go`→`哥` 与 `155`→`15`、`SenseVoice` 的 `To-Do`→`TTS` 与 `OpenCode`→`OpenClaw`）；③综合速度、免费本地算力与知识阅读容忍度，`SenseVoice-Small (int8) + deepseek-chat` 是最适合作为无官方字幕兜底的本地主力方案。本轮仅文本对照分析，无插件功能改动，版本保持 `0.3.64`，不重建 `dist`。
 
 ### 0.3.63 · 2026-12-01 · 修复 `content.js` 含 Unicode 非字符导致扩展无法加载及上级目录误选防护
 
