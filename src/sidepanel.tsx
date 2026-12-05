@@ -28,6 +28,7 @@ import { PageMetadataLocation } from "./PageMetadataLocation";
 import { MetadataImport } from "./MetadataImport";
 import { SiteIcon } from "./SiteIcon";
 import { PageRating } from "./PageRating";
+import { VideoWorkbench } from "./VideoWorkbench";
 import { PageCard } from "./PageCard";
 import { ensurePageBridge } from "./toolbar";
 import { SIDEBAR_PRESENCE_PORT, closeSidePanel, type PageInfo } from "./page-bridge";
@@ -44,6 +45,13 @@ function App({ windowId, initial }: { windowId: number; initial: Drafts }) {
     [pageError, setPageError] = useState(""),
     [tab, setTab] = useState<"recent" | "tags" | "current">("current"),
     [search, setSearch] = useState(""),
+    [searchCollapsed, setSearchCollapsed] = useState(() => {
+      try {
+        return localStorage.getItem("localmark.sidepanel.searchCollapsed") === "1";
+      } catch {
+        return false;
+      }
+    }),
     [filter, setFilter] = useState<TagFilter>({ category: "", tags: [] }),
     [commentDrafts, setCommentDrafts] = useState(initial.comments),
     [titleDrafts, setTitleDrafts] = useState(initial.titles),
@@ -54,8 +62,11 @@ function App({ windowId, initial }: { windowId: number; initial: Drafts }) {
   useEffect(() => {
     if (!lib.taxonomy) return;
     setFilter(old => {
-      const next = { category: lib.taxonomy!.categories.some(x => x.id === old.category) ? old.category : "",
-        tags: old.tags.filter(id => lib.taxonomy!.tags.some(x => x.id === id)) };
+      const next: TagFilter = {
+        category: lib.taxonomy!.categories.some(x => x.id === old.category) ? old.category : "",
+        tags: old.tags.filter(id => lib.taxonomy!.tags.some(x => x.id === id)),
+        ...(old.ratings?.length ? { ratings: old.ratings } : {}),
+      };
       return JSON.stringify(next) === JSON.stringify(old) ? old : next;
     });
   }, [taxonomyToken(lib)]);
@@ -463,14 +474,41 @@ function App({ windowId, initial }: { windowId: number; initial: Drafts }) {
             </button>
           ))}
         </nav>
-        {tab !== "current" && <div className="search">
-          <input
-            aria-label="搜索摘录"
-            placeholder="搜索网页、摘录、评论、批注或标签…"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
-        </div>}
+        {tab !== "current" && (
+          <div className={`search search-collapsible${searchCollapsed ? " collapsed" : ""}`}>
+            <div className="search-header">
+              <button
+                type="button"
+                className="search-collapse-btn"
+                aria-expanded={!searchCollapsed}
+                onClick={() => {
+                  setSearchCollapsed((prev) => {
+                    const next = !prev;
+                    try { localStorage.setItem("localmark.sidepanel.searchCollapsed", next ? "1" : "0"); } catch {}
+                    return next;
+                  });
+                }}
+              >
+                <Icon name="arrow" size={12} />
+                <b>搜索</b>
+                <span>{searchCollapsed ? "展开" : "收起"}</span>
+              </button>
+              {search && (
+                <button type="button" className="search-clear-btn" onClick={() => setSearch("")}>
+                  清空
+                </button>
+              )}
+            </div>
+            {!searchCollapsed && (
+              <input
+                aria-label="搜索摘录"
+                placeholder="搜索网页、摘录、评论、批注或标签…"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+            )}
+          </div>
+        )}
         <div className={tab === "tags" ? "scroll tag-scroll" : "scroll"}>
           {tab === "recent" && (
             <>
@@ -494,6 +532,7 @@ function App({ windowId, initial }: { windowId: number; initial: Drafts }) {
               change={setFilter}
               query={query}
               matches={matches}
+              showRatingFilter
               open={(p) =>
                 void request({ type: "open", url: p.url }).catch((e) =>
                   tell(String(e)),
@@ -586,6 +625,19 @@ function App({ windowId, initial }: { windowId: number; initial: Drafts }) {
                     </button>
                   )}
                 </div>
+                {typeof activeTab.current === "number" && videoTarget(rawUrl) && (
+                  <VideoWorkbench
+                    tabId={activeTab.current}
+                    rawUrl={rawUrl}
+                    canonicalPageUrl={url}
+                    title={current?.title ?? page?.title ?? ""}
+                    favicon={page?.favicon ?? ""}
+                    page={current}
+                    lib={lib}
+                    onLibraryUpdated={setLib}
+                    tell={tell}
+                  />
+                )}
                 <PageRating
                   key={`rating:${url}`}
                   rating={current?.rating}

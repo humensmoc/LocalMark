@@ -15,15 +15,21 @@ def list_pages(
     q: str | None = Query(default=None),
     category_id: str | None = Query(default=None),
     tag_id: str | None = Query(default=None),
+    tag_ids: str | None = Query(default=None),
+    ratings: str | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     ctx: AuthContext = Depends(get_auth_context),
 ) -> dict:
+    parsed_tag_ids = [t.strip() for t in tag_ids.split(",") if t.strip()] if tag_ids else None
+    parsed_ratings = [r.strip() for r in ratings.split(",") if r.strip()] if ratings else None
     return request.app.state.page_service.list_pages(
         ctx.user.id,
         q=q,
         category_id=category_id,
         tag_id=tag_id,
+        tag_ids=parsed_tag_ids,
+        ratings=parsed_ratings,
         limit=limit,
         offset=offset,
     )

@@ -15,17 +15,38 @@ from app.services.auth import ServiceError
 
 
 def serialize_page_summary(rec: PageRecord) -> dict[str, Any]:
-    return {
+    data = rec.data if isinstance(rec.data, dict) else {}
+    annotations = data.get("annotations") if isinstance(data.get("annotations"), list) else []
+    video_marks = data.get("videoMarks") if isinstance(data.get("videoMarks"), list) else []
+    note_count = sum(
+        1
+        for m in [*annotations, *video_marks]
+        if isinstance(m, dict) and isinstance(m.get("note"), str) and m["note"].strip()
+    )
+    article = data.get("article")
+    summary: dict[str, Any] = {
         "pageId": rec.page_id,
         "title": rec.title,
         "url": rec.url,
         "categoryId": rec.category_id,
         "tags": rec.tags,
+        "annotationCount": len(annotations),
+        "videoMarkCount": len(video_marks),
+        "noteCount": note_count,
+        "hasArticle": bool(isinstance(article, dict) and article.get("markdown")),
         "revision": rec.revision,
         "syncSeq": rec.sync_seq,
         "createdAt": rec.created_at,
         "updatedAt": rec.updated_at,
     }
+    if isinstance(data.get("favicon"), str) and data["favicon"]:
+        summary["favicon"] = data["favicon"]
+    rating = data.get("rating")
+    if isinstance(rating, (int, float)) and not isinstance(rating, bool):
+        summary["rating"] = int(rating)
+    if isinstance(data.get("comment"), str) and data["comment"].strip():
+        summary["comment"] = data["comment"]
+    return summary
 
 
 def serialize_page_detail(rec: PageRecord) -> dict[str, Any]:
@@ -56,24 +77,37 @@ class PageService:
         q: str | None = None,
         category_id: str | None = None,
         tag_id: str | None = None,
+        tag_ids: list[str] | None = None,
+        ratings: list[str] | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> dict[str, Any]:
         safe_limit = max(1, min(limit, 200))
         safe_offset = max(0, offset)
+        merged_tags = list(dict.fromkeys([*(tag_ids or []), *([tag_id] if tag_id else [])]))
         records, total = self.pages.list_pages(
             user_id,
             q=q,
             category_id=category_id,
-            tag_id=tag_id,
+            tag_id=None,
+            tag_ids=merged_tags or None,
+            ratings=ratings or None,
             limit=safe_limit,
             offset=safe_offset,
+        )
+        facets = self.pages.compute_facets(
+            user_id,
+            q=q,
+            category_id=category_id,
+            tag_ids=merged_tags or None,
+            ratings=ratings or None,
         )
         return {
             "pages": [serialize_page_summary(r) for r in records],
             "total": total,
             "limit": safe_limit,
             "offset": safe_offset,
+            "facets": facets,
         }
 
     def get_page(self, user_id: int, raw_page_id: str) -> dict[str, Any]:

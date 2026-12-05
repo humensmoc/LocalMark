@@ -7,16 +7,31 @@ export type UserInfo = {
   createdAt?: number;
 };
 
+export type RatingFilter = 1 | 2 | 3 | 4 | 5 | "unrated";
+
 export type PageSummary = {
   pageId: string;
   title: string;
   url: string;
   categoryId: string;
   tags: string[];
+  favicon?: string;
+  rating?: number;
+  comment?: string;
+  annotationCount?: number;
+  videoMarkCount?: number;
+  noteCount?: number;
+  hasArticle?: boolean;
   revision: number;
   syncSeq: number;
   createdAt: number;
   updatedAt: number;
+};
+
+export type FilterFacets = {
+  categories: Record<string, number>;
+  tags: Record<string, number>;
+  ratings: Record<string, number>;
 };
 
 export type PageListResponse = {
@@ -24,6 +39,7 @@ export type PageListResponse = {
   total: number;
   limit: number;
   offset: number;
+  facets?: FilterFacets;
 };
 
 export type PageDetailResponse = {
@@ -140,13 +156,20 @@ export const webApi = {
     q?: string;
     categoryId?: string;
     tagId?: string;
+    tagIds?: string[];
+    ratings?: RatingFilter[];
     limit?: number;
     offset?: number;
   }) => {
     const qs = new URLSearchParams();
     if (params.q?.trim()) qs.set("q", params.q.trim());
     if (params.categoryId) qs.set("category_id", params.categoryId);
-    if (params.tagId) qs.set("tag_id", params.tagId);
+    const activeTags = params.tagIds?.length ? params.tagIds : params.tagId ? [params.tagId] : [];
+    if (activeTags.length === 1) qs.set("tag_id", activeTags[0]);
+    if (activeTags.length > 0) qs.set("tag_ids", activeTags.join(","));
+    if (params.ratings && params.ratings.length > 0) {
+      qs.set("ratings", params.ratings.join(","));
+    }
     qs.set("limit", String(params.limit ?? 30));
     qs.set("offset", String(params.offset ?? 0));
     return apiJson<PageListResponse>(`/api/pages?${qs.toString()}`);

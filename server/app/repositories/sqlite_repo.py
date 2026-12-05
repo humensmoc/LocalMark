@@ -312,6 +312,8 @@ class SqlitePageRepository:
         q: str | None = None,
         category_id: str | None = None,
         tag_id: str | None = None,
+        tag_ids: list[str] | None = None,
+        ratings: list[str] | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> tuple[list[PageRecord], int]:
@@ -336,11 +338,23 @@ class SqlitePageRepository:
             where.append("p.category_id = ?")
             params.append(category_id)
 
-        if tag_id:
+        merged_tags = list(dict.fromkeys([*(tag_ids or []), *([tag_id] if tag_id else [])]))
+        for tid in merged_tags:
             where.append(
                 "EXISTS (SELECT 1 FROM json_each(p.tags_json) WHERE json_each.value = ?)"
             )
-            params.append(tag_id)
+            params.append(tid)
+
+        if ratings:
+            rating_clauses: list[str] = []
+            for r in ratings:
+                if r == "unrated":
+                    rating_clauses.append("json_extract(p.data_json, '$.rating') IS NULL")
+                elif r in {"1", "2", "3", "4", "5"}:
+                    rating_clauses.append("CAST(json_extract(p.data_json, '$.rating') AS INTEGER) = ?")
+                    params.append(int(r))
+            if rating_clauses:
+                where.append("(" + " OR ".join(rating_clauses) + ")")
 
         where_sql = " AND ".join(where)
         with _transaction(self.db_path) as conn:
@@ -359,6 +373,96 @@ class SqlitePageRepository:
                 [*params, limit, offset],
             ).fetchall()
             return [_row_to_page(r) for r in rows], total
+
+    def compute_facets(
+        self,
+        user_id: int,
+        *,
+        q: str | None = None,
+        category_id: str | None = None,
+        tag_ids: list[str] | None = None,
+        ratings: list[str] | None = None,
+    ) -> dict[str, dict[str, int]]:
+        where = ["p.user_id = ?", "p.deleted_at IS NULL"]
+        params: list[Any] = [user_id]
+        join_sql = ""
+
+        if q and q.strip():
+            fts_query = _build_fts_query(q.strip())
+            if not fts_query:
+                return {
+                    "categories": {},
+                    "tags": {},
+                    "ratings": {"unrated": 0, "1": 0, "2": 0, "3": 0, "4": 0, "5": 0},
+                }
+            join_sql = (
+                "JOIN pages_fts ON pages_fts.user_id = p.user_id "
+                "AND pages_fts.page_id = p.page_id"
+            )
+            where.append("pages_fts MATCH ?")
+            params.append(fts_query)
+
+        where_sql = " AND ".join(where)
+        with _transaction(self.db_path) as conn:
+            rows = conn.execute(
+                f"""
+                SELECT p.category_id, p.tags_json, json_extract(p.data_json, '$.rating') AS rating
+                FROM pages p {join_sql}
+                WHERE {where_sql}
+                """,
+                params,
+            ).fetchall()
+
+        active_tags = set(tag_ids or [])
+        active_ratings = set(ratings or [])
+
+        def _matches_rating(val: Any) -> bool:
+            if not active_ratings:
+                return True
+            if val is None:
+                return "unrated" in active_ratings
+            try:
+                return str(int(val)) in active_ratings
+            except (TypeError, ValueError):
+                return False
+
+        cat_counts: dict[str, int] = {}
+        tag_counts: dict[str, int] = {}
+        rating_counts: dict[str, int] = {
+            "unrated": 0,
+            "1": 0,
+            "2": 0,
+            "3": 0,
+            "4": 0,
+            "5": 0,
+        }
+
+        for row in rows:
+            row_cat = row["category_id"] or ""
+            try:
+                row_tags = set(json.loads(row["tags_json"] or "[]"))
+            except json.JSONDecodeError:
+                row_tags = set()
+            row_rating = row["rating"]
+            has_all_tags = active_tags.issubset(row_tags)
+
+            if has_all_tags and _matches_rating(row_rating):
+                cat_counts[row_cat] = cat_counts.get(row_cat, 0) + 1
+
+            if (not category_id or row_cat == category_id) and has_all_tags:
+                rk = "unrated" if row_rating is None else str(int(row_rating))
+                if rk in rating_counts:
+                    rating_counts[rk] += 1
+
+            if (not category_id or row_cat == category_id) and has_all_tags and _matches_rating(row_rating):
+                for tid in row_tags:
+                    tag_counts[tid] = tag_counts.get(tid, 0) + 1
+
+        return {
+            "categories": cat_counts,
+            "tags": tag_counts,
+            "ratings": rating_counts,
+        }
 
     def get_page(
         self, user_id: int, page_id: str, *, include_deleted: bool = False

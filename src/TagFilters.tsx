@@ -38,14 +38,33 @@ export function TagFilters({ pages, categories, tags, filter, change, matches, t
     try {
       const saved = JSON.parse(localStorage.getItem(storageKey) ?? "null");
       const manual = saved?.manual === true;
-      return { collapsed: saved?.collapsed === true, manual,
-        height: typeof saved?.height === "number" && Number.isFinite(saved.height) ? clamp(saved.height, manual ? 2000 : defaultHeight) : defaultHeight };
-    } catch { return { collapsed: false, manual: false, height: defaultHeight }; }
+      const sections = saved?.sections && typeof saved.sections === "object" ? saved.sections : {};
+      return {
+        collapsed: saved?.collapsed === true,
+        manual,
+        height: typeof saved?.height === "number" && Number.isFinite(saved.height) ? clamp(saved.height, manual ? 2000 : defaultHeight) : defaultHeight,
+        sections: {
+          category: sections.category === true,
+          rating: sections.rating === true,
+          tag: sections.tag === true,
+        },
+      };
+    } catch {
+      return {
+        collapsed: false,
+        manual: false,
+        height: defaultHeight,
+        sections: { category: false, rating: false, tag: false },
+      };
+    }
   });
   const height = clamp(preferences.manual ? preferences.height : Math.min(preferences.height, contentHeight), maximumHeight);
   function save(next: typeof preferences) {
     setPreferences(next);
     try { localStorage.setItem(storageKey, JSON.stringify(next)); } catch { /* Keep controls usable without storage. */ }
+  }
+  function toggleSection(key: "category" | "rating" | "tag") {
+    save({ ...preferences, sections: { ...preferences.sections, [key]: !preferences.sections[key] } });
   }
   useLayoutEffect(() => {
     const parent = panel.current?.parentElement;
@@ -73,7 +92,7 @@ export function TagFilters({ pages, categories, tags, filter, change, matches, t
     const observer = new ResizeObserver(measure);
     observer.observe(inner); observer.observe(head);
     return () => observer.disconnect();
-  }, [preferences.collapsed]);
+  }, [preferences.collapsed, preferences.sections.category, preferences.sections.rating, preferences.sections.tag]);
   const categoryId = (page: Page) => taxonomy ? page.categoryId : page.category;
   const tagIds = (page: Page) => taxonomy ? page.tagIds ?? [] : page.tags;
   const categoryName = (id: string) => taxonomy?.categories.find(item => item.id === id)?.name ?? id;
@@ -83,12 +102,14 @@ export function TagFilters({ pages, categories, tags, filter, change, matches, t
   const results = searched.filter(page => matchesTagFilter(page, filter, taxonomy));
   const categoryOptions = [...new Set([...(taxonomy?.categories.map(item => item.id) ?? categories), ...(filter.category ? [filter.category] : [])])]
     .map(id => ({ id, count: searched.filter(page => categoryId(page) === id && filter.tags.every(tag => tagIds(page).includes(tag)) && matchesRating(page, selectedRatings)).length }))
-    .filter(item => item.count > 0 || item.id === filter.category);
+    .filter(item => item.count > 0 || item.id === filter.category)
+    .sort((a, b) => b.count - a.count);
   const ratingCandidates = searched.filter(page => (!filter.category || categoryId(page) === filter.category)
     && filter.tags.every(tag => tagIds(page).includes(tag)));
   const tagOptions = [...new Set([...(taxonomy?.tags.map(item => item.id) ?? tags), ...filter.tags])]
     .map(id => ({ id, count: results.filter(page => tagIds(page).includes(id)).length }))
-    .filter(item => item.count > 0 || filter.tags.includes(item.id));
+    .filter(item => item.count > 0 || filter.tags.includes(item.id))
+    .sort((a, b) => b.count - a.count);
   const activeCount = Number(!!filter.category) + filter.tags.length + selectedRatings.length;
   const selectedNames = [...(filter.category ? [categoryName(filter.category)] : []),
     ...selectedRatings.map(rating => rating === "unrated" ? "未评分" : `${rating} 星`),
@@ -115,33 +136,76 @@ export function TagFilters({ pages, categories, tags, filter, change, matches, t
     {!preferences.collapsed && <>
       <div className="filter-options" id={optionsId} ref={options}>
         <div className="filter-options-content" ref={content}>
-        <div className="filter-label">主分类 <span>单选</span></div>
-        <div className="filter-chips" role="group" aria-label="主分类筛选">
-          <button className="filter-chip" aria-pressed={!filter.category} onClick={() => change({ ...filter, category: "" })}>全部</button>
-          {categoryOptions.map(({ id, count }) => <button key={id} className="filter-chip" aria-pressed={filter.category === id}
-            onClick={() => change({ ...filter, category: filter.category === id ? "" : id })}><span>{categoryName(id)}</span><small>{count}</small></button>)}
-        </div>
-        {showRating && <>
-          <div className="filter-label">评分 <span>多选</span></div>
-          <div className="filter-chips" role="group" aria-label="评分筛选">
-            <button className="filter-chip" aria-pressed={!selectedRatings.length} onClick={() => change({ ...filter, ratings: [] })}>全部</button>
-            <button className="filter-chip" aria-label="未评分" title="未评分" aria-pressed={selectedRatings.includes("unrated")} onClick={() => toggleRating("unrated")}>
-              <RatingFilterStars rating={0} /><small>{ratingCandidates.filter(page => matchesRating(page, ["unrated"])).length}</small>
+          <div className="filter-section">
+            <button
+              type="button"
+              className="filter-section-toggle"
+              aria-expanded={!preferences.sections.category}
+              onClick={() => toggleSection("category")}
+            >
+              <Icon name="arrow" size={11} />
+              <span className="filter-section-title">主分类</span>
+              <span className="filter-section-hint">单选</span>
+              {filter.category && <span className="filter-section-badge">{categoryName(filter.category)}</span>}
             </button>
-            {ratingSteps.map(rating => <button key={rating} className="filter-chip" aria-label={`${rating} 星`} title={`${rating} 星`} aria-pressed={selectedRatings.includes(rating)}
-              onClick={() => toggleRating(rating)}>
-              <RatingFilterStars rating={rating} /><small>{ratingCandidates.filter(page => matchesRating(page, [rating])).length}</small>
-            </button>)}
+            {!preferences.sections.category && (
+              <div className="filter-chips" role="group" aria-label="主分类筛选">
+                <button className="filter-chip" aria-pressed={!filter.category} onClick={() => change({ ...filter, category: "" })}>全部</button>
+                {categoryOptions.map(({ id, count }) => <button key={id} className="filter-chip" aria-pressed={filter.category === id}
+                  onClick={() => change({ ...filter, category: filter.category === id ? "" : id })}><span>{categoryName(id)}</span><small>{count}</small></button>)}
+              </div>
+            )}
           </div>
-        </>}
-        <div className="filter-label" title="多个标签同时满足">小标签 <span>多选</span></div>
-        <div className="filter-chips" role="group" aria-label="小标签筛选">
-          {tagOptions.map(({ id, count }) => <button key={id} className="filter-chip" aria-pressed={filter.tags.includes(id)}
-            onClick={() => change({ ...filter, tags: filter.tags.includes(id) ? filter.tags.filter(tag => tag !== id) : [...filter.tags, id] })}>
-            <span>{tagName(id)}</span><small>{count}</small>
-          </button>)}
-          {!tagOptions.length && <small>当前条件下没有可用的小标签。</small>}
-        </div>
+          {showRating && (
+            <div className="filter-section">
+              <button
+                type="button"
+                className="filter-section-toggle"
+                aria-expanded={!preferences.sections.rating}
+                onClick={() => toggleSection("rating")}
+              >
+                <Icon name="arrow" size={11} />
+                <span className="filter-section-title">评分</span>
+                <span className="filter-section-hint">多选</span>
+                {selectedRatings.length > 0 && <span className="filter-section-badge">已选 {selectedRatings.length}</span>}
+              </button>
+              {!preferences.sections.rating && (
+                <div className="filter-chips" role="group" aria-label="评分筛选">
+                  <button className="filter-chip" aria-pressed={!selectedRatings.length} onClick={() => change({ ...filter, ratings: [] })}>全部</button>
+                  <button className="filter-chip" aria-label="未评分" title="未评分" aria-pressed={selectedRatings.includes("unrated")} onClick={() => toggleRating("unrated")}>
+                    <RatingFilterStars rating={0} /><small>{ratingCandidates.filter(page => matchesRating(page, ["unrated"])).length}</small>
+                  </button>
+                  {ratingSteps.map(rating => <button key={rating} className="filter-chip" aria-label={`${rating} 星`} title={`${rating} 星`} aria-pressed={selectedRatings.includes(rating)}
+                    onClick={() => toggleRating(rating)}>
+                    <RatingFilterStars rating={rating} /><small>{ratingCandidates.filter(page => matchesRating(page, [rating])).length}</small>
+                  </button>)}
+                </div>
+              )}
+            </div>
+          )}
+          <div className="filter-section">
+            <button
+              type="button"
+              className="filter-section-toggle"
+              aria-expanded={!preferences.sections.tag}
+              title="多个标签同时满足"
+              onClick={() => toggleSection("tag")}
+            >
+              <Icon name="arrow" size={11} />
+              <span className="filter-section-title">小标签</span>
+              <span className="filter-section-hint">多选</span>
+              {filter.tags.length > 0 && <span className="filter-section-badge">已选 {filter.tags.length}</span>}
+            </button>
+            {!preferences.sections.tag && (
+              <div className="filter-chips" role="group" aria-label="小标签筛选">
+                {tagOptions.map(({ id, count }) => <button key={id} className="filter-chip" aria-pressed={filter.tags.includes(id)}
+                  onClick={() => change({ ...filter, tags: filter.tags.includes(id) ? filter.tags.filter(tag => tag !== id) : [...filter.tags, id] })}>
+                  <span>{tagName(id)}</span><small>{count}</small>
+                </button>)}
+                {!tagOptions.length && <small>当前条件下没有可用的小标签。</small>}
+              </div>
+            )}
+          </div>
         </div>
       </div>
       <div className={`filter-height-divider${dragging ? " dragging" : ""}`} role="separator" tabIndex={0}

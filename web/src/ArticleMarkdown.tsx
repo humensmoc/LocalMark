@@ -1,9 +1,31 @@
 import React from "react";
+import { colorInfo, type Annotation, type Color, type VideoMark } from "../../src/model";
 
 type Props = {
   markdown: string;
+  annotations?: Annotation[];
+  videoMarks?: VideoMark[];
   onImageClick?: (src: string) => void;
 };
+
+type MarkLookup = {
+  id: string;
+  textNorm: string;
+  noteNorm: string;
+  hex: string;
+};
+
+function normalizeMatchText(raw: string): string {
+  return raw.replace(/\s+/g, " ").trim().toLowerCase();
+}
+
+function safeHex(color?: Color | string): string {
+  try {
+    return colorInfo((color || "yellow") as Color).hex;
+  } catch {
+    return "#ffe68b";
+  }
+}
 
 function safeUrl(raw: string): string | null {
   const trimmed = raw.trim();
@@ -20,9 +42,78 @@ function safeUrl(raw: string): string | null {
   return null;
 }
 
+/**
+ * Strip leading video timestamps at the start of a paragraph, e.g.:
+ * - [0:17](https://...) text
+ * - [01:23:45](https://...) text
+ * - [0:17] text
+ */
+function stripLeadingTimestamp(line: string): string {
+  return line.replace(
+    /^\s*(?:\[\d{1,2}:\d{2}(?::\d{2})?\]\([^)\s]+\)|\[\d{1,2}:\d{2}(?::\d{2})?\])\s+/,
+    "",
+  );
+}
+
+function buildLookup(annotations: Annotation[] = [], videoMarks: VideoMark[] = []): MarkLookup[] {
+  const list: MarkLookup[] = [];
+  for (const a of annotations) {
+    list.push({
+      id: a.id,
+      textNorm: normalizeMatchText(a.text || ""),
+      noteNorm: normalizeMatchText(a.note || ""),
+      hex: safeHex(a.color),
+    });
+  }
+  for (const vm of videoMarks) {
+    list.push({
+      id: vm.id,
+      textNorm: normalizeMatchText(vm.text || ""),
+      noteNorm: normalizeMatchText(vm.note || ""),
+      hex: safeHex(vm.color),
+    });
+  }
+  return list;
+}
+
+function findMarkByText(lookup: MarkLookup[], highlightText: string): MarkLookup | undefined {
+  const norm = normalizeMatchText(highlightText);
+  if (!norm) return undefined;
+  return (
+    lookup.find((m) => m.textNorm && m.textNorm === norm) ||
+    lookup.find(
+      (m) =>
+        m.textNorm &&
+        (m.textNorm.includes(norm) || norm.includes(m.textNorm)) &&
+        Math.min(m.textNorm.length, norm.length) >= 4,
+    )
+  );
+}
+
+function findMarkByNote(lookup: MarkLookup[], noteText: string): MarkLookup | undefined {
+  const norm = normalizeMatchText(noteText);
+  if (!norm) return undefined;
+  return (
+    lookup.find((m) => m.noteNorm && m.noteNorm === norm) ||
+    lookup.find(
+      (m) =>
+        m.noteNorm &&
+        (m.noteNorm.includes(norm) || norm.includes(m.noteNorm)) &&
+        Math.min(m.noteNorm.length, norm.length) >= 3,
+    )
+  );
+}
+
+type RenderContext = {
+  lookup: MarkLookup[];
+  assignedIds: Set<string>;
+  lastHighlightHex: string | null;
+  onImageClick?: (src: string) => void;
+};
+
 function renderInline(
   text: string,
-  onImageClick?: (src: string) => void,
+  ctx: RenderContext,
   keyPrefix = "in",
 ): React.ReactNode[] {
   const nodes: React.ReactNode[] = [];
@@ -55,7 +146,7 @@ function renderInline(
             src={src}
             alt={alt}
             loading="lazy"
-            onClick={() => onImageClick?.(src)}
+            onClick={() => ctx.onImageClick?.(src)}
           />,
         );
       } else {
@@ -67,34 +158,49 @@ function renderInline(
       if (href) {
         nodes.push(
           <a key={key} href={href} target="_blank" rel="noopener noreferrer">
-            {renderInline(label, onImageClick, `${key}-a`)}
+            {renderInline(label, ctx, `${key}-a`)}
           </a>,
         );
       } else {
         nodes.push(label);
       }
     } else if (match[8]) {
+      const rawInner = match[9];
+      const matched = findMarkByText(ctx.lookup, rawInner);
+      const markHex = matched?.hex || "#ffe68b";
+      ctx.lastHighlightHex = markHex;
+      let anchorId: string | undefined;
+      if (matched && !ctx.assignedIds.has(matched.id)) {
+        ctx.assignedIds.add(matched.id);
+        anchorId = `lm-mark-${matched.id}`;
+      }
       nodes.push(
-        <mark className="article-highlight" key={key}>
-          {renderInline(match[9], onImageClick, `${key}-m`)}
+        <mark
+          className="article-highlight"
+          key={key}
+          id={anchorId}
+          data-mark-id={matched?.id}
+          style={{ ["--mark-color" as string]: markHex }}
+        >
+          {renderInline(rawInner, ctx, `${key}-m`)}
         </mark>,
       );
     } else if (match[10]) {
       nodes.push(
         <strong key={key}>
-          {renderInline(match[11], onImageClick, `${key}-b`)}
+          {renderInline(match[11], ctx, `${key}-b`)}
         </strong>,
       );
     } else if (match[12]) {
       nodes.push(
         <del key={key}>
-          {renderInline(match[13], onImageClick, `${key}-s`)}
+          {renderInline(match[13], ctx, `${key}-s`)}
         </del>,
       );
     } else if (match[14]) {
       nodes.push(
         <em key={key}>
-          {renderInline(match[15], onImageClick, `${key}-i`)}
+          {renderInline(match[15], ctx, `${key}-i`)}
         </em>,
       );
     }
@@ -119,7 +225,14 @@ function parseTableRow(line: string): string[] {
     .map((cell) => cell.trim());
 }
 
-export function ArticleMarkdown({ markdown, onImageClick }: Props) {
+export function ArticleMarkdown({ markdown, annotations, videoMarks, onImageClick }: Props) {
+  const ctx: RenderContext = {
+    lookup: buildLookup(annotations, videoMarks),
+    assignedIds: new Set<string>(),
+    lastHighlightHex: null,
+    onImageClick,
+  };
+
   const lines = markdown.split(/\r?\n/);
   const blocks: React.ReactNode[] = [];
   let i = 0;
@@ -127,7 +240,6 @@ export function ArticleMarkdown({ markdown, onImageClick }: Props) {
   while (i < lines.length) {
     const line = lines[i];
 
-    // Skip blank lines
     if (!line.trim()) {
       i++;
       continue;
@@ -163,7 +275,7 @@ export function ArticleMarkdown({ markdown, onImageClick }: Props) {
     const headingMatch = line.match(/^(#{1,6})\s+(.+)$/);
     if (headingMatch) {
       const level = headingMatch[1].length;
-      const content = renderInline(headingMatch[2].trim(), onImageClick, `h-${i}`);
+      const content = renderInline(headingMatch[2].trim(), ctx, `h-${i}`);
       const Tag = (`h${Math.min(6, level + 1)}` as unknown) as keyof React.JSX.IntrinsicElements;
       blocks.push(
         <Tag className={`article-h article-h${level}`} key={`h-${i}`}>
@@ -189,7 +301,7 @@ export function ArticleMarkdown({ markdown, onImageClick }: Props) {
             <thead>
               <tr>
                 {headerCells.map((cell, ci) => (
-                  <th key={ci}>{renderInline(cell, onImageClick, `th-${i}-${ci}`)}</th>
+                  <th key={ci}>{renderInline(cell, ctx, `th-${i}-${ci}`)}</th>
                 ))}
               </tr>
             </thead>
@@ -197,7 +309,7 @@ export function ArticleMarkdown({ markdown, onImageClick }: Props) {
               {rows.map((row, ri) => (
                 <tr key={ri}>
                   {headerCells.map((_, ci) => (
-                    <td key={ci}>{renderInline(row[ci] ?? "", onImageClick, `td-${i}-${ri}-${ci}`)}</td>
+                    <td key={ci}>{renderInline(row[ci] ?? "", ctx, `td-${i}-${ri}-${ci}`)}</td>
                   ))}
                 </tr>
               ))}
@@ -208,7 +320,7 @@ export function ArticleMarkdown({ markdown, onImageClick }: Props) {
       continue;
     }
 
-    // Blockquote / Obsidian Callout
+    // Blockquote / Obsidian Callout (inline annotation note without "批注" title)
     if (/^\s*>\s?/.test(line)) {
       const quoteLines: string[] = [];
       const startIdx = i;
@@ -218,14 +330,26 @@ export function ArticleMarkdown({ markdown, onImageClick }: Props) {
       }
       const calloutMatch = quoteLines[0]?.match(/^\[!(\w+)\]\s*(.*)$/i);
       if (calloutMatch) {
-        const title = calloutMatch[2].trim() || "批注";
-        const bodyLines = quoteLines.slice(1);
+        const bodyLines = quoteLines.slice(1).filter((l) => l.trim().length > 0);
+        const joinedNote = bodyLines.join("\n");
+        const matched = findMarkByNote(ctx.lookup, joinedNote);
+        const calloutHex = matched?.hex || ctx.lastHighlightHex || "#ffe68b";
+        let anchorId: string | undefined;
+        if (matched && !ctx.assignedIds.has(matched.id)) {
+          ctx.assignedIds.add(matched.id);
+          anchorId = `lm-mark-${matched.id}`;
+        }
         blocks.push(
-          <aside className="article-callout" key={`co-${startIdx}`}>
-            <div className="article-callout-title">{title}</div>
+          <aside
+            className="article-callout"
+            key={`co-${startIdx}`}
+            id={anchorId}
+            data-mark-id={matched?.id}
+            style={{ ["--callout-color" as string]: calloutHex }}
+          >
             <div className="article-callout-body">
               {bodyLines.map((bl, bi) => (
-                <p key={bi}>{renderInline(bl, onImageClick, `co-${startIdx}-${bi}`)}</p>
+                <p key={bi}>{renderInline(bl, ctx, `co-${startIdx}-${bi}`)}</p>
               ))}
             </div>
           </aside>,
@@ -234,7 +358,7 @@ export function ArticleMarkdown({ markdown, onImageClick }: Props) {
         blocks.push(
           <blockquote className="article-quote" key={`bq-${startIdx}`}>
             {quoteLines.map((ql, qi) => (
-              <p key={qi}>{renderInline(ql, onImageClick, `bq-${startIdx}-${qi}`)}</p>
+              <p key={qi}>{renderInline(ql, ctx, `bq-${startIdx}-${qi}`)}</p>
             ))}
           </blockquote>,
         );
@@ -253,7 +377,7 @@ export function ArticleMarkdown({ markdown, onImageClick }: Props) {
       blocks.push(
         <ul className="article-list" key={`ul-${startIdx}`}>
           {items.map((item, li) => (
-            <li key={li}>{renderInline(item, onImageClick, `ul-${startIdx}-${li}`)}</li>
+            <li key={li}>{renderInline(item, ctx, `ul-${startIdx}-${li}`)}</li>
           ))}
         </ul>,
       );
@@ -271,14 +395,14 @@ export function ArticleMarkdown({ markdown, onImageClick }: Props) {
       blocks.push(
         <ol className="article-list" key={`ol-${startIdx}`}>
           {items.map((item, li) => (
-            <li key={li}>{renderInline(item, onImageClick, `ol-${startIdx}-${li}`)}</li>
+            <li key={li}>{renderInline(item, ctx, `ol-${startIdx}-${li}`)}</li>
           ))}
         </ol>,
       );
       continue;
     }
 
-    // Paragraph (collect consecutive non-empty, non-block lines)
+    // Paragraph (strip leading video timestamps on paragraph lines)
     const paraLines: string[] = [];
     const startIdx = i;
     while (
@@ -286,7 +410,7 @@ export function ArticleMarkdown({ markdown, onImageClick }: Props) {
       lines[i].trim() &&
       !/^\s*(?:```|~~~|#{1,6}\s+|>\s?|[-*+]\s+|\d+\.\s+|(?:---+|___+|\*\*\*+)\s*$)/.test(lines[i])
     ) {
-      paraLines.push(lines[i]);
+      paraLines.push(stripLeadingTimestamp(lines[i]));
       i++;
     }
     blocks.push(
@@ -294,7 +418,7 @@ export function ArticleMarkdown({ markdown, onImageClick }: Props) {
         {paraLines.map((pl, pi) => (
           <React.Fragment key={pi}>
             {pi > 0 && <br />}
-            {renderInline(pl, onImageClick, `p-${startIdx}-${pi}`)}
+            {renderInline(pl, ctx, `p-${startIdx}-${pi}`)}
           </React.Fragment>
         ))}
       </p>,

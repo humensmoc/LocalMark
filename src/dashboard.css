@@ -326,8 +326,8 @@ body {
   padding: 10px 0;
 }
 .mark-editor {
-  border: 1px solid #354053;
-  border-left: 3px solid var(--mark);
+  border: 1px solid color-mix(in srgb, var(--mark) 68%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--mark) 16%, transparent);
   border-radius: 8px;
   background: #000000;
   margin-bottom: 8px;

@@ -129,9 +129,20 @@ class PageRepository(Protocol):
         q: str | None = None,
         category_id: str | None = None,
         tag_id: str | None = None,
+        tag_ids: list[str] | None = None,
+        ratings: list[str] | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> tuple[list[PageRecord], int]: ...
+    def compute_facets(
+        self,
+        user_id: int,
+        *,
+        q: str | None = None,
+        category_id: str | None = None,
+        tag_ids: list[str] | None = None,
+        ratings: list[str] | None = None,
+    ) -> dict[str, dict[str, int]]: ...
     def get_page(self, user_id: int, page_id: str, *, include_deleted: bool = False) -> PageRecord | None: ...
     def create_page(self, user_id: int, page_id: str, data: dict[str, Any]) -> PageRecord: ...
     def update_page(

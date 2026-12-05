@@ -102,7 +102,7 @@ export function SharePublicView({ token }: { token: string }) {
             <h1 className="reader-title">{snap.title}</h1>
             <div className="reader-meta">
               <a href={snap.url} target="_blank" rel="noopener noreferrer" className="origin-link">
-                {formatHost(snap.url)} · 打开原网页
+                {formatHost(snap.url)}
               </a>
               <span className="muted">分享于 {formatDate(snap.createdAt)}</span>
             </div>
@@ -121,7 +121,7 @@ export function SharePublicView({ token }: { token: string }) {
                   <div
                     className="mark-card"
                     key={idx}
-                    style={{ borderLeftColor: safeColorHex(m.color) }}
+                    style={{ ["--mark-color" as string]: safeColorHex(m.color) }}
                   >
                     {m.imageUrl && (
                       <img
@@ -146,7 +146,7 @@ export function SharePublicView({ token }: { token: string }) {
                   <div
                     className="mark-card"
                     key={idx}
-                    style={{ borderLeftColor: safeColorHex(vm.color) }}
+                    style={{ ["--mark-color" as string]: safeColorHex(vm.color) }}
                   >
                     <div className="video-meta">
                       <span className="pill">{formatTime(vm.time)}</span>
