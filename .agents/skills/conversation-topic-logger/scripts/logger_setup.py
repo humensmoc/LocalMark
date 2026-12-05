@@ -137,6 +137,7 @@ PACKAGE_FILES = (
     "SKILL.md",
     "routes.json",
     "scripts/logger_setup.py",
+    "scripts/log_turn.py",
 )
 
 
@@ -156,9 +157,54 @@ def copy_skill(target, update):
         shutil.copy2(source_file, destination)
 
 
+def _git_candidates():
+    """Return candidate git executables, deprioritizing WindowsApps MSIX copies that fail Win32 CreateProcess."""
+    if os.name != "nt":
+        return ["git"]
+    normal = []
+    windows_apps = []
+    seen = set()
+    for directory in os.environ.get("PATH", "").split(os.pathsep):
+        if not directory:
+            continue
+        for name in ("git.exe", "git.cmd", "git.bat"):
+            candidate = os.path.join(directory, name)
+            norm = os.path.normcase(os.path.normpath(candidate))
+            if norm in seen or not os.path.isfile(candidate):
+                continue
+            seen.add(norm)
+            if f"{os.sep}windowsapps{os.sep}" in norm:
+                windows_apps.append(candidate)
+            else:
+                normal.append(candidate)
+    for fallback in (
+        r"C:\Program Files\Git\cmd\git.exe",
+        r"C:\Program Files (x86)\Git\cmd\git.exe",
+    ):
+        norm = os.path.normcase(os.path.normpath(fallback))
+        if norm not in seen and os.path.isfile(fallback):
+            seen.add(norm)
+            normal.append(fallback)
+    return normal + windows_apps or ["git"]
+
+
+def run_git(args, **kwargs):
+    """Run git with fallback across candidates when MSIX/WindowsApps ACL blocks CreateProcess."""
+    last_exc = None
+    for exe in _git_candidates():
+        try:
+            return subprocess.run([exe, *args], **kwargs)
+        except PermissionError as exc:
+            last_exc = exc
+            continue
+    if last_exc is not None:
+        raise last_exc
+    return subprocess.run(["git", *args], **kwargs)
+
+
 def current_git_root():
-    result = subprocess.run(
-        ["git", "rev-parse", "--show-toplevel"],
+    result = run_git(
+        ["rev-parse", "--show-toplevel"],
         cwd=Path.cwd(), capture_output=True, text=True, encoding="utf-8", check=False,
     )
     if result.returncode != 0:
@@ -167,12 +213,12 @@ def current_git_root():
 
 
 def git_root_and_common_dir(path):
-    root = subprocess.run(
-        ["git", "-C", str(path), "rev-parse", "--show-toplevel"],
+    root = run_git(
+        ["-C", str(path), "rev-parse", "--show-toplevel"],
         capture_output=True, text=True, encoding="utf-8", check=False,
     )
-    common = subprocess.run(
-        ["git", "-C", str(path), "rev-parse", "--git-common-dir"],
+    common = run_git(
+        ["-C", str(path), "rev-parse", "--git-common-dir"],
         capture_output=True, text=True, encoding="utf-8", check=False,
     )
     if root.returncode != 0 or common.returncode != 0:
@@ -208,16 +254,16 @@ def write_local_exclude(common_dir):
 
 
 def ensure_private_install(repository):
-    tracked = subprocess.run(
-        ["git", "-C", str(repository), "ls-files", "--", "AGENTS.override.md",
+    tracked = run_git(
+        ["-C", str(repository), "ls-files", "--", "AGENTS.override.md",
          ".agents/skills/conversation-topic-logger", ".cursor/rules/conversation-topic-logger.mdc"],
         capture_output=True, text=True, encoding="utf-8", check=True,
     )
     shared = tracked.stdout.splitlines()
     agents = repository / "AGENTS.md"
     if agents.is_file() and "conversation-topic-logger" in agents.read_text(encoding="utf-8-sig"):
-        tracked_agents = subprocess.run(
-            ["git", "-C", str(repository), "ls-files", "--", "AGENTS.md"],
+        tracked_agents = run_git(
+            ["-C", str(repository), "ls-files", "--", "AGENTS.md"],
             capture_output=True, text=True, encoding="utf-8", check=True,
         )
         if tracked_agents.stdout.strip():
