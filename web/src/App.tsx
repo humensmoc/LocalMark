@@ -160,11 +160,11 @@ export function App() {
   const [selectedRatings, setSelectedRatings] = useState<RatingFilter[]>([]);
   const [facets, setFacets] = useState<FilterFacets | undefined>(undefined);
 
-  // Collapsible states inside FAB search & filter drawer (default collapsed where appropriate)
+  // Collapsible states inside FAB search & filter drawer (show categories & multi-select tags by default)
   const [searchCollapsed, setSearchCollapsed] = useState(false);
   const [catCollapsed, setCatCollapsed] = useState(false);
   const [ratingCollapsed, setRatingCollapsed] = useState(true);
-  const [tagCollapsed, setTagCollapsed] = useState(true);
+  const [tagCollapsed, setTagCollapsed] = useState(false);
 
   const [pages, setPages] = useState<PageSummary[]>([]);
   const [total, setTotal] = useState(0);
@@ -325,7 +325,7 @@ export function App() {
     return filtered.sort((a, b) => (b.count ?? 0) - (a.count ?? 0));
   }, [taxonomy, facets, categoryId]);
 
-  // Sorted tags by count descending
+  // Sorted tags: selected tags first, then by count descending (matching TagFilters multi-select AND logic)
   const sortedTags = useMemo(() => {
     const list = (taxonomy?.tags ?? []).map((t) => ({
       id: t.id,
@@ -335,7 +335,12 @@ export function App() {
     const filtered = facets
       ? list.filter((t) => (t.count ?? 0) > 0 || selectedTagIds.includes(t.id))
       : list;
-    return filtered.sort((a, b) => (b.count ?? 0) - (a.count ?? 0));
+    return filtered.sort((a, b) => {
+      const aSel = selectedTagIds.includes(a.id) ? 1 : 0;
+      const bSel = selectedTagIds.includes(b.id) ? 1 : 0;
+      if (aSel !== bSel) return bSel - aSel;
+      return (b.count ?? 0) - (a.count ?? 0);
+    });
   }, [taxonomy, facets, selectedTagIds]);
 
   const activeFilterCount =
@@ -687,6 +692,7 @@ export function App() {
                           <button
                             type="button"
                             key={t.id}
+                            aria-pressed={selectedTagIds.includes(t.id)}
                             className={`lm-chip${selectedTagIds.includes(t.id) ? " active" : ""}`}
                             onClick={() => toggleTag(t.id)}
                           >

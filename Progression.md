@@ -4,13 +4,28 @@
 
 ## 阅读说明
 
-- 当前核对版本：**0.3.73**。package、lock 顶层/根包及 public/dist manifest 一致，构建版本为 0.3.73。重新加载扩展并刷新网页后应核对侧栏底部 v0.3.73；本地验证不代表用户当前页面已更新。
+- 当前核对版本：**0.3.74**。package、lock 顶层/根包及 public/dist manifest 一致，构建版本为 0.3.74。重新加载扩展并刷新网页后应核对侧栏底部 v0.3.74；本地验证不代表用户当前页面已更新。
 - 早期使用 `1.0.0`—`1.0.10`，2026-09-17 明确尚未正式发布，纠正为 `0.1.10`，之后使用 `0.x.y`。以下保留真实旧编号，按演进时间倒序，而非按主版本数值排序。
 - 历史依据为 Codex 对话、当前仓库 Git 历史及 [TESTING.md](TESTING.md)。下文“历史验证”仅转述当时记录，本次建档没有重新运行产品测试。对话来源编号见文末。
 - `0.2.9`、`0.2.18` 是可确认的中间构建；`0.2.19` 已交付卡片调整，但翻译功能最终以 `0.2.21` 整合交付。不能把版本递增次数等同于独立发布次数。
 - 每版写明实际改动、验证和限制。无插件功能改动的讨论、文档调整与排查，在当前版本的“会话补充”中按回合追加；待办不计作已实现功能。
 
 ## 0.3 系列：字幕段落阅读与标注交互
+
+### 0.3.74 · 2026-12-05 · 网页批注改回标注色竖道样式、仪表盘卡片改整框标注描边、默认展开网页多选标签抽屉并补齐服务端多选单测
+
+- 原因：用户实测线上 `localmark.humensmoc.com` 与扩展仪表盘并附两张截图反馈：①网页端正文批注左侧的弧形样式改为标准 Markdown 引用块风格的竖直竖道儿（颜色随标注颜色变化）；②扩展仪表盘（`dashboard.html`）卡片顶部彩色横条改为与侧边栏一致的整框标注色细描边；③网页端「搜索与筛选」抽屉中希望更顺手地多选标签（此前「小标签」默认折叠，仅展开了单选「主分类」）。
+- 修复与改动：
+  - **网页端正文批注与多选标签体验（`web/src/styles.css`、`web/src/App.tsx`）**：
+    - `.article-callout` 与 `.mark-note-curved` 移除 `::before` 弧形与四周边框，改为 `border-left: 3px solid color-mix(in srgb, var(--callout-color) 86%, transparent)` + 柔和同色系底色 + `border-radius: 0 7px 7px 0`；
+    - 悬浮球「搜索与筛选」抽屉内默认展开「小标签（多选）」，已选标签自动置顶并标注 `aria-pressed`，保持与扩展 `TagFilters` 一致的多标签 AND 检索逻辑。
+  - **扩展仪表盘卡片描边（`src/dashboard.css`）**：
+    - `.content-card` 移除顶部 `border-top: 3px solid var(--mark)` 横条，统一改为与侧边栏 `.card.current` 一致的整框标注色细描边。
+  - **服务端多选检索测试（`server/tests/test_pages_filters.py`）**：
+    - 新增 `test_list_pages_multi_tag_rating_and_facets`，端到端验证 `/api/pages` 的多标签 AND（`tag_ids`）、评分多选 OR（`ratings`）、卡片摘要字段与实时 `facets` 计数。
+- 从 `0.3.73` 递增至 `0.3.74`，同步 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json`，重建 `dist` 与 `server/static/`，提交推送至 `origin/master` 并同步 `server/static/` 至 `liserverlite` 重启 `localmark-api.service`。
+- 验证：`npm run build` 通过（`dist/manifest.json` 为 `0.3.74`）；`npm run build:web` 通过（产出 `index-U_t0HzTt.js`）；Vitest **33 个文件、298 项全部通过**；服务端 pytest **15 项全部通过**；`liserverlite` `localmark-api.service` `active`，本机 `/api/health` 返回 `{"ok":true,"service":"localmark-api"}`。
+- 未验证：真实 Chrome 重载 `v0.3.74` 核验仪表盘卡片整框描边，以及强刷 `https://localmark.humensmoc.com/` 核验竖道批注样式与「小标签」多选检索待用户现场确认。
 
 ### 0.3.73 · 2026-12-05 · 网页端与侧边栏统一样式重构（翡翠绿配色、可折叠按量排序筛选、整框标注描边、右下角悬浮球与弧形批注）
 
