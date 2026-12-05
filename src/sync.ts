@@ -6,13 +6,14 @@ import {
   previousMarkdown,
   markdownFileName,
   parsePage,
+  serializePage,
 } from "./model";
 import type { Files } from "./files";
 import { initialTaxonomy, migrateTaxonomy, TAXONOMY_PATH, TaxonomySchema, touchTaxonomy } from "./taxonomy";
 const rawPath = (id: string) => `data/${id}.json`;
 const mdPath = (e: Entry) =>
   e.page.markdownFile ?? `${e.page.folderName}/标注.md`;
-const serialize = (e: Entry) => JSON.stringify(e.page, null, 2) + "\n";
+const serialize = (e: Entry) => serializePage(e.page);
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 export class SyncEngine {
   constructor(

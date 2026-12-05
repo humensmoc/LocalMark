@@ -413,3 +413,7 @@ export async function parsePage(raw: string, expectedId?: string) {
     throw Error("网页 ID、URL 或目录不匹配");
   return p;
 }
+export function serializePage(page: Page): string {
+  const parsed = PageSchema.safeParse(page);
+  return JSON.stringify(parsed.success ? parsed.data : page, null, 2) + "\n";
+}

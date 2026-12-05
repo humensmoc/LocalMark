@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, readFile, writeFile, readdir, stat, unlink, rmdir } fro
 import { tmpdir } from "node:os";
 import { join, basename } from "node:path";
 import { DirectoryFiles } from "../src/files";
-import { emptyLibrary, folderName, markdown, pageId, type Page } from "../src/model";
+import { emptyLibrary, folderName, markdown, pageId, serializePage, type Page } from "../src/model";
 import { metadataFileId, metadataFileName, metadataFilePath } from "../src/metadata-names";
 import { migrateTaxonomy, TAXONOMY_PATH } from "../src/taxonomy";
 import { SyncEngine } from "../src/sync";
@@ -82,7 +82,7 @@ async function fixture() {
   lib.entries[id] = { page, dirty: true, mdDirty: true, baseJson: null, baseMd: null };
   migrateTaxonomy(lib);
   const entry = lib.entries[id];
-  const raw = JSON.stringify(entry.page, null, 2) + "\n";
+  const raw = serializePage(entry.page);
   const legacy = `${id}.json`, name = metadataFileName(title, id);
   async function seedLegacy() {
     await mkdir(join(d.path, "原始数据"));
@@ -111,7 +111,7 @@ it("exports selected saved records by creation date without changing source sync
   expect(await readdir(target.path)).toEqual(["data"]);
   for (const page of pages) {
     const raw = await readFile(join(target.path, metadataFilePath(page.title, page.id, page.createdAt)), "utf8");
-    expect(raw).toBe(JSON.stringify(page, null, 2) + "\n");
+    expect(raw).toBe(serializePage(page));
   }
   const imported = await prepareMetadataImport(emptyLibrary(), [{ name: "export.json", text: JSON.stringify(source.entry.page) }]);
   expect(imported.items[0].status).not.toBe("error");

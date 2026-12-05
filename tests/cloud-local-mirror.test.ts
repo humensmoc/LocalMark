@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { emptyLibrary, markdown, type Library, type Page } from "../src/model";
+import { emptyLibrary, markdown, PageSchema, serializePage, type Library, type Page } from "../src/model";
 import { initialTaxonomy, TAXONOMY_PATH } from "../src/taxonomy";
 import { metadataFilePath } from "../src/metadata-names";
 import { safeIsSameEntry, safeQueryPermission, safeRequestPermission } from "../src/safe-handle";
@@ -251,6 +251,40 @@ describe("mirrorLibraryToLocal", () => {
     expect(res.skippedPages).toBe(1);
     expect(mirrored.sort()).toEqual(["aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"]);
     expect(files.texts.has(metadataFilePath(added.title, added.id, added.createdAt))).toBe(true);
+  });
+
+  it("writes byte-identical JSON regardless of in-memory property insertion order", async () => {
+    const id = "6ca32c0df5805d48";
+    const editedLocally: Page = {
+      schemaVersion: 2,
+      id,
+      url: "https://antfu.me/projects",
+      originalUrl: "https://antfu.me/projects",
+      title: "Projects - Anthony Fu",
+      favicon: "https://antfu.me/favicon.svg",
+      folderName: `Projects - Anthony Fu--${id}`,
+      createdAt: "2026-12-04T16:35:34.418Z",
+      updatedAt: "2026-12-04T16:36:07.835Z",
+      annotations: [],
+      tags: [],
+      category: "前端设计",
+      categoryId: "1d5cde6a-f515-44dd-9dac-aa1673e71340",
+      tagIds: [],
+      rating: 5,
+      comment: "列出很多做过的东西的方法",
+    };
+    const parsedFromCloud = PageSchema.parse(editedLocally);
+
+    expect(JSON.stringify(editedLocally)).not.toBe(JSON.stringify(parsedFromCloud));
+    expect(serializePage(editedLocally)).toBe(serializePage(parsedFromCloud));
+
+    const filesA = new MemoryMirrorFiles();
+    const filesB = new MemoryMirrorFiles();
+    await mirrorLibraryToLocal(makeLib([editedLocally]), filesA);
+    await mirrorLibraryToLocal(makeLib([parsedFromCloud]), filesB);
+
+    const path = metadataFilePath(editedLocally.title, editedLocally.id, editedLocally.createdAt);
+    expect(filesA.texts.get(path)).toBe(filesB.texts.get(path));
   });
 });
 

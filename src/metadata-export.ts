@@ -1,4 +1,4 @@
-import { canonicalUrl, type Page } from "./model";
+import { canonicalUrl, serializePage, type Page } from "./model";
 import { DirectoryFiles } from "./files";
 import { metadataFileId, metadataFilePath } from "./metadata-names";
 
@@ -64,7 +64,7 @@ export async function prepareMetadataExport(root: FileSystemDirectoryHandle, pag
   if (!pages.length) throw Error("请先选择要导出的网页。");
   const saved = structuredClone(pages);
   const incoming = saved.map(page => ({ page, path: metadataFilePath(page.title, page.id, page.createdAt),
-    value: JSON.stringify(page, null, 2) + "\n", url: url(page.url) }));
+    value: serializePage(page), url: url(page.url) }));
   if (new Set(saved.map(p => p.id)).size !== saved.length || new Set(incoming.map(p => p.url)).size !== incoming.length)
     throw Error("所选网页中存在重复 ID 或网址，请先整理重复记录。");
   const existing = (await scan(root, signal)).map(file => ({ ...file, ...identity(file.value, file.path) }));

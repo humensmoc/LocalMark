@@ -1,4 +1,4 @@
-import { PageSchema, type Entry, type Library, type Page, type Taxon, type Taxonomy } from "./model";
+import { PageSchema, serializePage, type Entry, type Library, type Page, type Taxon, type Taxonomy } from "./model";
 import { CloudApiError, type PageStore } from "./cloud-store";
 
 export type PendingOp =
@@ -184,9 +184,9 @@ export class HybridCloudSync {
         const parsed = PageSchema.safeParse(item.data);
         if (!parsed.success) continue;
         const remotePage = parsed.data;
-        const remoteJson = JSON.stringify(remotePage, null, 2);
+        const remoteJson = serializePage(remotePage);
         if (local && local.dirty) {
-          if (JSON.stringify(local.page) !== JSON.stringify(remotePage)) {
+          if (serializePage(local.page) !== remoteJson) {
             local.issue = {
               kind: "json",
               message: "云端已有其他设备的新修改，请选择保留浏览器版本或采用云端版本。",
@@ -261,7 +261,7 @@ export class HybridCloudSync {
           state.pageRevisions[op.pageId] = saved.revision;
           if (saved.syncSeq > state.lastSyncSeq) state.lastSyncSeq = saved.syncSeq;
           entry.dirty = false;
-          entry.baseJson = JSON.stringify(entry.page, null, 2);
+          entry.baseJson = serializePage(entry.page);
           delete entry.issue;
           report.touchedPageIds.add(op.pageId);
           report.deletedPageIds.delete(op.pageId);
@@ -279,7 +279,12 @@ export class HybridCloudSync {
                   kind: "json",
                   message: "网页已在其他设备修改（409 冲突），请选择保留本地或采用云端版本。",
                   external: err.payload.serverData
-                    ? JSON.stringify(err.payload.serverData, null, 2)
+                    ? (() => {
+                        const parsed = PageSchema.safeParse(err.payload.serverData);
+                        return parsed.success
+                          ? serializePage(parsed.data)
+                          : JSON.stringify(err.payload.serverData, null, 2) + "\n";
+                      })()
                     : undefined,
                 };
           } else {
@@ -382,7 +387,7 @@ export class HybridCloudSync {
     state.pageRevisions[pageId] = saved.revision;
     if (saved.syncSeq > state.lastSyncSeq) state.lastSyncSeq = saved.syncSeq;
     entry.dirty = false;
-    entry.baseJson = JSON.stringify(entry.page, null, 2);
+    entry.baseJson = serializePage(entry.page);
     delete entry.issue;
     state.pendingOps = state.pendingOps.filter((o) => !("pageId" in o && o.pageId === pageId));
   }

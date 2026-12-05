@@ -2,6 +2,7 @@ import {
   isGeneratedMarkdown,
   markdown,
   markdownFileName,
+  serializePage,
   type Library,
 } from "./model";
 import { metadataFilePath } from "./metadata-names";
@@ -140,7 +141,7 @@ export async function mirrorLibraryToLocal(
     try {
       const page = entry.page;
       const targetPath = metadataFilePath(page.title, page.id, page.createdAt);
-      const value = JSON.stringify(page, null, 2) + "\n";
+      const value = serializePage(page);
       const current = await files.readFile(targetPath);
       const unchanged =
         current !== null &&

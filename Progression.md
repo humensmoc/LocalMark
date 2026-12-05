@@ -4,13 +4,25 @@
 
 ## 阅读说明
 
-- 当前核对版本：**0.3.74**。package、lock 顶层/根包及 public/dist manifest 一致，构建版本为 0.3.74。重新加载扩展并刷新网页后应核对侧栏底部 v0.3.74；本地验证不代表用户当前页面已更新。
+- 当前核对版本：**0.3.75**。package、lock 顶层/根包及 public/dist manifest 一致，构建版本为 0.3.75。重新加载扩展并刷新网页后应核对侧栏底部 v0.3.75；本地验证不代表用户当前页面已更新。
 - 早期使用 `1.0.0`—`1.0.10`，2026-09-17 明确尚未正式发布，纠正为 `0.1.10`，之后使用 `0.x.y`。以下保留真实旧编号，按演进时间倒序，而非按主版本数值排序。
 - 历史依据为 Codex 对话、当前仓库 Git 历史及 [TESTING.md](TESTING.md)。下文“历史验证”仅转述当时记录，本次建档没有重新运行产品测试。对话来源编号见文末。
 - `0.2.9`、`0.2.18` 是可确认的中间构建；`0.2.19` 已交付卡片调整，但翻译功能最终以 `0.2.21` 整合交付。不能把版本递增次数等同于独立发布次数。
 - 每版写明实际改动、验证和限制。无插件功能改动的讨论、文档调整与排查，在当前版本的“会话补充”中按回合追加；待办不计作已实现功能。
 
 ## 0.3 系列：字幕段落阅读与标注交互
+
+### 0.3.75 · 2026-12-05 · 统一 Page JSON 规范化序列化顺序，消除跨设备双同步 Git 键序冲突
+
+- 原因：排查 Vault `_WebCollection/data/2026-12/05/` 7 个 JSON 文件在 `git pull --rebase` 时出现 `add/add` 冲突，发现双端数据语义完全一致，仅顶层字段顺序不同——云端拉取端经 `PageSchema.safeParse` 按 schema 顺序重建对象，而本机创建/修改后落盘直接 `JSON.stringify(page, null, 2)` 保留内存属性赋值顺序。
+- 修复与改动：
+  - `src/model.ts`：新增并导出 `serializePage(page)`，统一经 `PageSchema.safeParse` 按 schema 字段顺序规范化后输出带尾换行的格式化 JSON。
+  - `src/cloud-local-mirror.ts`、`src/sync.ts`、`src/metadata-export.ts`、`src/metadata-download.ts`：全部 Page JSON 落盘、批量导出与单条下载入口统一改用 `serializePage(page)`。
+  - `src/cloud-sync.ts`：云端拉取/推送的 `baseJson`、409 冲突 `external` 及本地/远端相等性判断统一改用 `serializePage`，避免仅因键序不同触发伪冲突。
+  - `tests/cloud-local-mirror.test.ts`、`tests/metadata-filenames.test.ts`：新增不同属性插入顺序下 JSON 字节一致性单测，并同步更新导出测试期望。
+- 从 `0.3.74` 递增至 `0.3.75`，同步 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json`，重建 `dist`，提交并推送至 `origin/master`（本轮未改动 `server/app` 与 `web/`，服务端无需重新部署）。
+- 验证：`npm run build` 通过（`dist/manifest.json` 为 `0.3.75`）；Vitest **33 个文件、299 项全部通过**。
+- 未验证：双端 Chrome 重载 `v0.3.75` 后实际新增/同步网页验证无 Git 键序冲突待用户现场确认。
 
 ### 0.3.74 · 2026-12-05 · 网页批注改回标注色竖道样式、仪表盘卡片改整框标注描边、默认展开网页多选标签抽屉并补齐服务端多选单测
 
