@@ -25,8 +25,10 @@ import {
 import {
   activeCleanedSentenceId,
   buildCleanedSentences,
+  extractCleanedSelectionSegments,
   parseCleanedParagraphs,
   parseTimestampTag,
+  resolveArticleMarkInParagraph,
   type CleanedParagraph,
   type CleanedSentence,
   type VideoArticleDraft,
@@ -111,6 +113,8 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
     sourcePopup = useRef<HTMLDivElement>(null),
     pauseCleanup = useRef<(() => void) | null>(null),
     bodyRef = useRef<HTMLDivElement>(null),
+    cleanedArticleRef = useRef<HTMLDivElement>(null),
+    finishCleanedSelection = useRef<((event: MouseEvent) => void) | null>(null),
     locateHoldTimer = useRef<ReturnType<typeof setTimeout> | null>(null),
     locatePointer = useRef<number | null>(null),
     suppressLocateClick = useRef(false),
@@ -160,7 +164,17 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
     if (locateHoldTimer.current !== null) clearTimeout(locateHoldTimer.current);
     if (cleanedHoverShowTimer.current !== null) clearTimeout(cleanedHoverShowTimer.current);
     if (cleanedHoverHideTimer.current !== null) clearTimeout(cleanedHoverHideTimer.current);
+    if (finishCleanedSelection.current) {
+      document.removeEventListener("mouseup", finishCleanedSelection.current);
+      finishCleanedSelection.current = null;
+    }
   }, []);
+  useEffect(() => {
+    if (viewMode !== "article" && finishCleanedSelection.current) {
+      document.removeEventListener("mouseup", finishCleanedSelection.current);
+      finishCleanedSelection.current = null;
+    }
+  }, [viewMode]);
   function clearCleanedHoverTimers() {
     if (cleanedHoverShowTimer.current !== null) {
       clearTimeout(cleanedHoverShowTimer.current);
@@ -407,9 +421,21 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
   useEffect(() => {
     const node = composerRef.current;
     if (!draft || !node) return;
-    node.showPopover();
-    return () => { if (node.isConnected && node.matches(":popover-open")) node.hidePopover(); };
-  }, [draft?.id, draft?.kind, draft?.time]);
+    if (typeof node.showPopover === "function") {
+      try {
+        if (!node.matches(":popover-open")) node.showPopover();
+      } catch {
+        // Ignore if popover API is unavailable in test/jsdom environments.
+      }
+    }
+    return () => {
+      try {
+        if (node.isConnected && node.matches(":popover-open")) node.hidePopover();
+      } catch {
+        // Ignore in test/jsdom environments.
+      }
+    };
+  }, [!!draft, draft?.id, draft?.kind, draft?.time, draft?.text, draft?.x, draft?.y]);
   useEffect(() => {
     if (!draft) return;
     const dismiss = (event: PointerEvent) => {
@@ -838,7 +864,10 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
           expectedMark: draft.old ? JSON.stringify(draft.old) : undefined, kind: draft.kind, time: draft.time,
           trackId: draft.trackId, from: draft.from, to: draft.to, text: draft.text,
           note: draft.note, color: color ?? draft.color } });
-      setLibrary(next); setDraft(null); window.getSelection()?.removeAllRanges();
+      setLibrary(next); setDraft(null);
+      const rootNode = panelRef.current?.getRootNode() as (ShadowRoot & { getSelection?: () => Selection | null }) | undefined;
+      rootNode?.getSelection?.()?.removeAllRanges();
+      window.getSelection()?.removeAllRanges();
     } catch (error) { setMarkError(String(error)); }
     finally { setMarkBusy(false); }
   }
@@ -1002,18 +1031,14 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
     ];
     const resolvedMarks: Array<{ mark: VideoMark; quote: string; start: number; end: number }> = [];
     for (const m of articleMarks) {
-      const quote = m.text.trim();
-      if (!quote) continue;
-      if (m.from?.index === p.index && typeof m.to?.index === "number") {
-        const exactAt = m.to.index;
-        if (p.text.slice(exactAt, exactAt + quote.length) === quote) {
-          resolvedMarks.push({ mark: m, quote, start: exactAt, end: exactAt + quote.length });
-          continue;
-        }
-      }
-      const fallbackIdx = p.text.indexOf(quote);
-      if (fallbackIdx >= 0 && m.from?.index === p.index) {
-        resolvedMarks.push({ mark: m, quote, start: fallbackIdx, end: fallbackIdx + quote.length });
+      const resolved = resolveArticleMarkInParagraph(p, m);
+      if (resolved) {
+        resolvedMarks.push({
+          mark: m,
+          quote: p.text.slice(resolved.start, resolved.end),
+          start: resolved.start,
+          end: resolved.end,
+        });
       }
     }
     resolvedMarks.sort((a, b) => a.start - b.start);
@@ -1082,45 +1107,71 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
     }
     return <li key={idx}>{content}</li>;
   }
-  function handleCleanedSelection(p: CleanedParagraph, event: React.MouseEvent<HTMLElement>) {
-    const rootNode = event.currentTarget.getRootNode() as ShadowRoot | Document;
+  function handleCleanedSelectionEnd(event: MouseEvent) {
+    const articleEl = cleanedArticleRef.current;
+    if (event.button !== 0 || !articleEl) return;
+    const rootNode = articleEl.getRootNode() as ShadowRoot & { getSelection?: () => Selection | null };
     const sel =
-      typeof (rootNode as ShadowRoot & { getSelection?: () => Selection | null }).getSelection === "function"
-        ? (rootNode as ShadowRoot & { getSelection: () => Selection | null }).getSelection()
+      typeof rootNode.getSelection === "function"
+        ? rootNode.getSelection()
         : window.getSelection();
-    const selectedText = sel?.toString().trim() ?? "";
-    if (!selectedText || selectedText.length < 2) return;
-    let startOffset = p.text.indexOf(selectedText);
-    try {
-      const textHost = event.currentTarget.querySelector(".cleaned-text");
-      if (sel && sel.rangeCount > 0 && textHost) {
-        const range = sel.getRangeAt(0);
-        const pre = document.createRange();
-        pre.selectNodeContents(textHost);
-        pre.setEnd(range.startContainer, range.startOffset);
-        const rawStart = pre.toString().length;
-        const leadingTrim = sel.toString().length - sel.toString().trimStart().length;
-        const candidate = rawStart + leadingTrim;
-        if (p.text.slice(candidate, candidate + selectedText.length) === selectedText) {
-          startOffset = candidate;
-        }
-      }
-    } catch {
-      // Fallback to indexOf
-    }
-    const sentences = cleanedSentenceMap.get(p.index) ?? [];
-    const matchedSentence = sentences.find(
-      (s) => startOffset >= s.offsetInParagraph && startOffset < s.offsetInParagraph + s.text.length,
-    );
-    const sec = matchedSentence ? matchedSentence.start : (p.time ?? 0);
+    if (!sel || sel.isCollapsed || !sel.rangeCount || !sel.toString().trim()) return;
+    const range = sel.getRangeAt(0);
+    if (range.commonAncestorContainer.getRootNode() !== rootNode) return;
+
+    const segments = extractCleanedSelectionSegments(articleEl, cleanedParagraphs, range);
+    if (!segments.length) return;
+
     setMarkError("");
+    if (segments.length === 1) {
+      const seg = segments[0];
+      const sentences = cleanedSentenceMap.get(seg.paragraph.index) ?? [];
+      const matchedSentence = sentences.find(
+        (s) => seg.startOffset >= s.offsetInParagraph && seg.startOffset < s.offsetInParagraph + s.text.length,
+      );
+      const sec = matchedSentence ? matchedSentence.start : (seg.paragraph.time ?? 0);
+      const endSec = matchedSentence?.end ?? sec + 25;
+      setDraft({
+        kind: "subtitle",
+        time: sec,
+        trackId: "deepseek-article",
+        from: { index: seg.paragraph.index, start: sec, end: endSec, text: seg.text },
+        to: { index: Math.max(0, seg.startOffset), start: sec, end: endSec, text: seg.text },
+        text: seg.text,
+        note: "",
+        color: library ? initialHighlightColor(library) : "yellow",
+        x: event.clientX,
+        y: event.clientY,
+        expanded: false,
+        preserveSelection: true,
+      });
+      return;
+    }
+
+    const first = segments[0];
+    const last = segments[segments.length - 1];
+    const firstSentences = cleanedSentenceMap.get(first.paragraph.index) ?? [];
+    const lastSentences = cleanedSentenceMap.get(last.paragraph.index) ?? [];
+    const firstSentence = firstSentences.find(
+      (s) => first.startOffset >= s.offsetInParagraph && first.startOffset < s.offsetInParagraph + s.text.length,
+    );
+    const lastOffset = Math.max(0, last.endOffset - 1);
+    const lastSentence = lastSentences.find(
+      (s) => lastOffset >= s.offsetInParagraph && lastOffset < s.offsetInParagraph + s.text.length,
+    );
+    const firstSec = firstSentence ? firstSentence.start : (first.paragraph.time ?? 0);
+    const firstEndSec = firstSentence?.end ?? firstSec + 25;
+    const lastSec = lastSentence ? lastSentence.start : (last.paragraph.time ?? firstSec);
+    const lastEndSec = lastSentence?.end ?? lastSec + 25;
+    const fullText = segments.map((s) => s.text).join("\n\n");
+
     setDraft({
       kind: "subtitle",
-      time: sec,
+      time: firstSec,
       trackId: "deepseek-article",
-      from: { index: p.index, start: sec, end: matchedSentence?.end ?? sec + 25, text: selectedText },
-      to: { index: Math.max(0, startOffset), start: sec, end: matchedSentence?.end ?? sec + 25, text: selectedText },
-      text: selectedText,
+      from: { index: first.paragraph.index, start: firstSec, end: firstEndSec, text: first.text },
+      to: { index: last.paragraph.index, start: lastSec, end: lastEndSec, text: last.text },
+      text: fullText,
       note: "",
       color: library ? initialHighlightColor(library) : "yellow",
       x: event.clientX,
@@ -1128,6 +1179,20 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
       expanded: false,
       preserveSelection: true,
     });
+  }
+  function startCleanedSelection(event: React.MouseEvent<HTMLDivElement>) {
+    if (viewMode !== "article" || event.button !== 0) return;
+    const targetEl = event.target as Element | null;
+    if (targetEl?.closest("button, input, textarea, select, a, .cue-time-popup, .video-editor")) return;
+    if (finishCleanedSelection.current) {
+      document.removeEventListener("mouseup", finishCleanedSelection.current);
+    }
+    const finish = (up: MouseEvent) => {
+      finishCleanedSelection.current = null;
+      handleCleanedSelectionEnd(up);
+    };
+    finishCleanedSelection.current = finish;
+    document.addEventListener("mouseup", finish, { once: true });
   }
   return (
     <section
@@ -1231,9 +1296,14 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
                 onClick={() => void jumpRail(mark)} />;
             })}
           </div>}
-          <div ref={bodyRef} className={`body${following ? " following" : ""}${viewMode === "article" ? " article-mode" : ""}`} aria-busy={busy || asrBusy}>
+          <div
+            ref={bodyRef}
+            className={`body${following ? " following" : ""}${viewMode === "article" ? " article-mode" : ""}`}
+            aria-busy={busy || asrBusy}
+            onMouseDown={startCleanedSelection}
+          >
             {viewMode === "article" && cleanedParagraphs.length > 0 ? (
-              <div className="cleaned-article" onScroll={() => setCleanedHover(null)}>
+              <div ref={cleanedArticleRef} className="cleaned-article" onScroll={() => setCleanedHover(null)}>
                 {cleanedParagraphs.map((p) => {
                   if (p.kind === "divider") {
                     return <hr key={p.index} className="cleaned-divider" />;
@@ -1281,8 +1351,8 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
                   return (
                     <div
                       key={p.index}
+                      data-para-index={p.index}
                       className={`subtitle-paragraph cleaned-para${fullscreen || p.time === null ? " no-time" : ""}`}
-                      onMouseUp={(e) => handleCleanedSelection(p, e)}
                     >
                       {!fullscreen && p.time !== null && (
                         <button

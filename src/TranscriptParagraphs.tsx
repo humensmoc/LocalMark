@@ -162,7 +162,10 @@ export function TranscriptParagraphs({
     onSelection(selectedItems[0], selectedItems[selectedItems.length - 1], event.clientX, event.clientY);
   }
   function startSelection(event: React.MouseEvent<HTMLDivElement>) {
-    if (event.button !== 0 || !(event.target as Element).closest(".cue")) return;
+    if (
+      event.button !== 0 ||
+      (event.target as Element | null)?.closest("button, input, textarea, select, a, .cue-note, .cue-marker, .cue-time-popup")
+    ) return;
     if (finishSelection.current) document.removeEventListener("mouseup", finishSelection.current);
     selecting.current = true;
     hide();

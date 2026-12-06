@@ -1,12 +1,15 @@
 import { describe, expect, it } from "vitest";
+import { JSDOM } from "jsdom";
 import {
   activeCleanedSentenceId,
   buildCleanedSentences,
   buildVideoArticleSnapshot,
   chunkCues,
+  extractCleanedSelectionSegments,
   normalizeChunkTimestamps,
   parseCleanedParagraphs,
   parseTimestampTag,
+  resolveArticleMarkInParagraph,
   safeCodePointSlice,
   sanitizeForJson,
   videoTimestampUrl,
@@ -207,5 +210,137 @@ describe("video-ai helpers", () => {
     expect(snap.markdown).toContain("==正式中文正文==");
     expect(snap.markdown).toContain("## 原字幕摘录与批注");
     expect(snap.markdown).toContain("==原生字幕错词== 保留原文高亮");
+  });
+
+  it("resolves and exports cross-paragraph deepseek-article marks (structured and legacy)", () => {
+    const md = [
+      "[01:00] 第一段开头。第一段后半句。",
+      "",
+      "[01:20] 第二段完整内容。",
+      "",
+      "[01:40] 第三段前半句。第三段结尾。",
+      "",
+      "[02:00] 第四段无关内容。",
+    ].join("\n");
+    const paras = parseCleanedParagraphs(md);
+    const structuredMark: VideoMark = {
+      id: "33333333-3333-4333-8333-333333333333",
+      kind: "subtitle",
+      videoKey: "bilibili:BV1multi:1",
+      time: 65,
+      trackId: "deepseek-article",
+      from: { index: 0, start: 65, end: 80, text: "第一段后半句。" },
+      to: { index: 2, start: 100, end: 110, text: "第三段前半句。" },
+      text: "第一段后半句。\n\n第二段完整内容。\n\n第三段前半句。",
+      note: "跨三段批注",
+      color: "yellow",
+      createdAt: "2026-12-06T14:00:00.000Z",
+      updatedAt: "2026-12-06T14:00:00.000Z",
+    };
+
+    expect(resolveArticleMarkInParagraph(paras[0], structuredMark)).toEqual({
+      start: 6,
+      end: 13,
+      isLastSegment: false,
+    });
+    expect(resolveArticleMarkInParagraph(paras[1], structuredMark)).toEqual({
+      start: 0,
+      end: 8,
+      isLastSegment: false,
+    });
+    expect(resolveArticleMarkInParagraph(paras[2], structuredMark)).toEqual({
+      start: 0,
+      end: 7,
+      isLastSegment: true,
+    });
+    expect(resolveArticleMarkInParagraph(paras[3], structuredMark)).toBeNull();
+
+    // Legacy v0.3.75 cross-paragraph mark (from.index was mouseup paragraph, from.text === full quote)
+    const legacyMark: VideoMark = {
+      ...structuredMark,
+      id: "44444444-4444-4444-8444-444444444444",
+      from: { index: 2, start: 100, end: 120, text: structuredMark.text },
+      to: { index: 0, start: 100, end: 120, text: structuredMark.text },
+    };
+    expect(resolveArticleMarkInParagraph(paras[0], legacyMark)).toEqual({
+      start: 6,
+      end: 13,
+      isLastSegment: false,
+    });
+    expect(resolveArticleMarkInParagraph(paras[1], legacyMark)).toEqual({
+      start: 0,
+      end: 8,
+      isLastSegment: false,
+    });
+    expect(resolveArticleMarkInParagraph(paras[2], legacyMark)).toEqual({
+      start: 0,
+      end: 7,
+      isLastSegment: true,
+    });
+    expect(resolveArticleMarkInParagraph(paras[3], legacyMark)).toBeNull();
+
+    const snap = buildVideoArticleSnapshot({
+      title: "跨段测试",
+      url: "https://www.bilibili.com/video/BV1multi/",
+      site: "bilibili",
+      cleanedMarkdown: md,
+      marks: [structuredMark],
+    });
+    expect(snap.markdown).toContain("第一段开头。==第一段后半句。==");
+    expect(snap.markdown).toContain("==第二段完整内容。==");
+    expect(snap.markdown).toContain("==第三段前半句。==第三段结尾。");
+    expect(snap.markdown).toContain("> [!note]\n> 跨三段批注");
+    expect(snap.markdown).not.toContain("## 原字幕摘录与批注");
+  });
+
+  it("extracts ordered cross-paragraph selection segments while ignoring timestamps and headings", () => {
+    const md = [
+      "[01:00] 第一段开头。第一段后半句。",
+      "",
+      "### 02. 中间小标题（01:15）",
+      "",
+      "[01:20] 第二段完整内容。",
+      "",
+      "[01:40] 第三段前半句。第三段结尾。",
+    ].join("\n");
+    const paras = parseCleanedParagraphs(md);
+    const dom = new JSDOM(`
+      <div class="cleaned-article">
+        <div class="cleaned-para" data-para-index="0">
+          <button class="paragraph-time">1:00</button>
+          <p class="cleaned-text"><span class="cleaned-sentence">第一段开头。</span><span class="cleaned-sentence">第一段后半句。</span></p>
+        </div>
+        <h3 class="cleaned-heading">02. 中间小标题（01:15）</h3>
+        <div class="cleaned-para" data-para-index="2">
+          <button class="paragraph-time">1:20</button>
+          <p class="cleaned-text"><span class="cleaned-sentence">第二段完整内容。</span></p>
+        </div>
+        <div class="cleaned-para" data-para-index="3">
+          <button class="paragraph-time">1:40</button>
+          <p class="cleaned-text"><span class="cleaned-sentence">第三段前半句。</span><span class="cleaned-sentence">第三段结尾。</span></p>
+        </div>
+      </div>
+    `);
+    const doc = dom.window.document;
+    const articleEl = doc.querySelector(".cleaned-article")!;
+    const p0SecondSentence = doc.querySelectorAll('[data-para-index="0"] .cleaned-sentence')[1].firstChild!;
+    const p3FirstSentence = doc.querySelectorAll('[data-para-index="3"] .cleaned-sentence')[0].firstChild!;
+
+    // jsdom Range.START_TO_START / END_TO_END constants live on dom.window.Range
+    const origRange = globalThis.Range;
+    (globalThis as unknown as { Range: typeof dom.window.Range }).Range = dom.window.Range;
+    try {
+      const range = doc.createRange();
+      range.setStart(p0SecondSentence, 0);
+      range.setEnd(p3FirstSentence, 7);
+      const segments = extractCleanedSelectionSegments(articleEl, paras, range);
+      expect(segments.map((s) => ({ index: s.paragraph.index, start: s.startOffset, end: s.endOffset, text: s.text }))).toEqual([
+        { index: 0, start: 6, end: 13, text: "第一段后半句。" },
+        { index: 2, start: 0, end: 8, text: "第二段完整内容。" },
+        { index: 3, start: 0, end: 7, text: "第三段前半句。" },
+      ]);
+    } finally {
+      (globalThis as unknown as { Range: typeof Range }).Range = origRange;
+    }
   });
 });

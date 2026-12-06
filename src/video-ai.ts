@@ -360,6 +360,164 @@ function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+export type CleanedSelectionSegment = {
+  paragraph: CleanedParagraph;
+  startOffset: number;
+  endOffset: number;
+  text: string;
+};
+
+/**
+ * Extract ordered paragraph text segments intersecting a DOM Range inside `.cleaned-article`.
+ * Clamps the Range to each `.cleaned-text` element so timestamp buttons, margins, headings,
+ * and empty boundary intersections are excluded cleanly.
+ */
+export function extractCleanedSelectionSegments(
+  articleEl: ParentNode,
+  paragraphs: CleanedParagraph[],
+  range: Range,
+): CleanedSelectionSegment[] {
+  const doc = articleEl.ownerDocument ?? document;
+  const segments: CleanedSelectionSegment[] = [];
+
+  for (const p of paragraphs) {
+    if (p.heading || p.kind === "speaker" || p.kind === "divider" || p.kind === "list") continue;
+    const paraEl = articleEl.querySelector<HTMLElement>(`.cleaned-para[data-para-index="${p.index}"]`);
+    const textHost = paraEl?.querySelector<HTMLElement>(".cleaned-text");
+    if (!textHost) continue;
+    let intersects = false;
+    try {
+      intersects = range.intersectsNode(textHost);
+    } catch {
+      intersects = false;
+    }
+    if (!intersects) continue;
+
+    try {
+      const hostRange = doc.createRange();
+      hostRange.selectNodeContents(textHost);
+      const sub = doc.createRange();
+      if (range.compareBoundaryPoints(Range.START_TO_START, hostRange) > 0) {
+        sub.setStart(range.startContainer, range.startOffset);
+      } else {
+        sub.setStart(textHost, 0);
+      }
+      if (range.compareBoundaryPoints(Range.END_TO_END, hostRange) < 0) {
+        sub.setEnd(range.endContainer, range.endOffset);
+      } else {
+        sub.setEnd(textHost, textHost.childNodes.length);
+      }
+      const raw = sub.toString();
+      const trimmed = raw.trim();
+      if (!trimmed) continue;
+
+      const pre = doc.createRange();
+      pre.selectNodeContents(textHost);
+      pre.setEnd(sub.startContainer, sub.startOffset);
+      const leadingTrim = raw.length - raw.trimStart().length;
+      let startOffset = pre.toString().length + leadingTrim;
+      if (p.text.slice(startOffset, startOffset + trimmed.length) !== trimmed) {
+        const fallback = p.text.indexOf(trimmed);
+        if (fallback < 0) continue;
+        startOffset = fallback;
+      }
+      segments.push({
+        paragraph: p,
+        startOffset,
+        endOffset: startOffset + trimmed.length,
+        text: trimmed,
+      });
+    } catch {
+      // Ignore ranges that cannot be clamped to this paragraph.
+    }
+  }
+
+  return segments;
+}
+
+/**
+ * Resolve the character range [start, end) of a `deepseek-article` VideoMark
+ * inside a single cleaned paragraph. Supports single-paragraph marks, structured
+ * multi-paragraph marks (from.index .. to.index), and legacy multi-paragraph marks.
+ */
+export function resolveArticleMarkInParagraph(
+  p: CleanedParagraph,
+  mark: VideoMark,
+): { start: number; end: number; isLastSegment: boolean } | null {
+  const quote = mark.text.trim();
+  if (!quote) return null;
+
+  if (quote.includes("\n")) {
+    const parts = quote
+      .split(/\n+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (parts.length > 1) {
+      const fromIdx = mark.from?.index;
+      const toIdx = mark.to?.index;
+      const isStructuredRange =
+        typeof fromIdx === "number" &&
+        typeof toIdx === "number" &&
+        fromIdx < toIdx &&
+        mark.from?.text.trim() !== quote;
+
+      if (isStructuredRange) {
+        if (p.index < fromIdx || p.index > toIdx) return null;
+        if (p.index === fromIdx) {
+          const seg = mark.from!.text.trim() || parts[0];
+          const idx = p.text.endsWith(seg) ? p.text.length - seg.length : p.text.indexOf(seg);
+          return idx >= 0 ? { start: idx, end: idx + seg.length, isLastSegment: false } : null;
+        }
+        if (p.index === toIdx) {
+          const seg = mark.to!.text.trim() || parts[parts.length - 1];
+          const idx = p.text.startsWith(seg) ? 0 : p.text.indexOf(seg);
+          return idx >= 0 ? { start: idx, end: idx + seg.length, isLastSegment: true } : null;
+        }
+        for (let i = 1; i < parts.length - 1; i++) {
+          const seg = parts[i];
+          const idx = p.text.indexOf(seg);
+          if (idx >= 0) {
+            return { start: idx, end: idx + seg.length, isLastSegment: false };
+          }
+        }
+        return null;
+      }
+
+      // Legacy fallback: cross-paragraph marks saved when from.index was the mouseup
+      // paragraph and from.text held the full multi-paragraph quote.
+      if (typeof fromIdx === "number" && Math.abs(p.index - fromIdx) <= parts.length + 2) {
+        const firstPart = parts[0];
+        const lastPart = parts[parts.length - 1];
+        if (firstPart.length >= 2 && p.text.endsWith(firstPart)) {
+          return { start: p.text.length - firstPart.length, end: p.text.length, isLastSegment: false };
+        }
+        if (lastPart.length >= 2 && p.text.startsWith(lastPart)) {
+          return { start: 0, end: lastPart.length, isLastSegment: true };
+        }
+        for (let i = 1; i < parts.length - 1; i++) {
+          const seg = parts[i];
+          if (seg.length >= 2 && p.text === seg) {
+            return { start: 0, end: p.text.length, isLastSegment: false };
+          }
+        }
+      }
+      return null;
+    }
+  }
+
+  if (mark.from?.index === p.index && typeof mark.to?.index === "number") {
+    const exactAt = mark.to.index;
+    if (p.text.slice(exactAt, exactAt + quote.length) === quote) {
+      return { start: exactAt, end: exactAt + quote.length, isLastSegment: true };
+    }
+  }
+  const fallbackIdx = p.text.indexOf(quote);
+  if (fallbackIdx >= 0 && mark.from?.index === p.index) {
+    return { start: fallbackIdx, end: fallbackIdx + quote.length, isLastSegment: true };
+  }
+  return null;
+}
+
 /**
  * Convert internal cleaned markdown (`[MM:SS] paragraph`) into cloud/Web-ready
  * ArticleSnapshot markdown with clickable timestamp links and merged highlights/notes.
@@ -377,6 +535,7 @@ export function buildVideoArticleSnapshot(options: {
   const articleMarks = marks.filter((m) => m.trackId === "deepseek-article");
   const subtitleMarks = marks.filter((m) => m.trackId !== "deepseek-article");
   const usedMarkIds = new Set<string>();
+  const matchedMarkIds = new Set<string>();
   const lines: string[] = [];
 
   for (const p of paragraphs) {
@@ -394,10 +553,24 @@ export function buildVideoArticleSnapshot(options: {
     if (!p.heading && p.kind !== "list") {
       for (const mark of articleMarks) {
         if (usedMarkIds.has(mark.id)) continue;
+        const resolved = resolveArticleMarkInParagraph(p, mark);
+        if (resolved) {
+          const seg = p.text.slice(resolved.start, resolved.end);
+          if (seg && body.includes(seg)) {
+            body = body.replace(new RegExp(escapeRegExp(seg)), `==${seg}==`);
+            matchedMarkIds.add(mark.id);
+            if (resolved.isLastSegment) {
+              if (mark.note.trim()) attachedNotes.push(mark.note.trim());
+              usedMarkIds.add(mark.id);
+            }
+          }
+          continue;
+        }
         const quote = mark.text.trim();
-        if (quote && body.includes(quote)) {
+        if (quote && !quote.includes("\n") && !mark.from && body.includes(quote)) {
           body = body.replace(new RegExp(escapeRegExp(quote)), `==${quote}==`);
           if (mark.note.trim()) attachedNotes.push(mark.note.trim());
+          matchedMarkIds.add(mark.id);
           usedMarkIds.add(mark.id);
         } else if (
           p.time !== null &&
@@ -406,6 +579,7 @@ export function buildVideoArticleSnapshot(options: {
           mark.note.trim()
         ) {
           attachedNotes.push(`[${subtitleTime(mark.time)}] ${mark.note.trim()}`);
+          matchedMarkIds.add(mark.id);
           usedMarkIds.add(mark.id);
         }
       }
@@ -435,7 +609,7 @@ export function buildVideoArticleSnapshot(options: {
     }
   }
 
-  const remainingArticleMarks = articleMarks.filter((m) => !usedMarkIds.has(m.id));
+  const remainingArticleMarks = articleMarks.filter((m) => !matchedMarkIds.has(m.id));
   const preservedMarks = [...subtitleMarks, ...remainingArticleMarks];
   if (preservedMarks.length) {
     lines.push("## 原字幕摘录与批注");
