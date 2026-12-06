@@ -9,12 +9,18 @@ export type UserInfo = {
 
 export type RatingFilter = 1 | 2 | 3 | 4 | 5 | "unrated";
 
+export type SourceType = "web" | "video_transcript" | "podcast_transcript" | "markdown_doc";
+export type ThreadStatus = "note" | "open" | "pending_review" | "resolved";
+
 export type PageSummary = {
   pageId: string;
   title: string;
   url: string;
   categoryId: string;
   tags: string[];
+  sourceType?: SourceType;
+  docOrigin?: string;
+  sourcePath?: string;
   favicon?: string;
   rating?: number;
   comment?: string;
@@ -22,6 +28,9 @@ export type PageSummary = {
   videoMarkCount?: number;
   noteCount?: number;
   hasArticle?: boolean;
+  openThreadCount?: number;
+  pendingReviewThreadCount?: number;
+  resolvedThreadCount?: number;
   revision: number;
   syncSeq: number;
   createdAt: number;
@@ -32,6 +41,9 @@ export type FilterFacets = {
   categories: Record<string, number>;
   tags: Record<string, number>;
   ratings: Record<string, number>;
+  sourceTypes?: Record<string, number>;
+  docOrigins?: Record<string, number>;
+  threadStatuses?: Record<string, number>;
 };
 
 export type PageListResponse = {
@@ -48,12 +60,91 @@ export type PageDetailResponse = {
   url: string;
   categoryId: string;
   tags: string[];
+  sourceType?: SourceType;
+  docOrigin?: string;
+  sourcePath?: string;
+  contentSha256?: string;
+  markdownBody?: string;
   data: Page;
   revision: number;
   syncSeq: number;
   createdAt: number;
   updatedAt: number;
   deletedAt: number | null;
+};
+
+export type ThreadReply = {
+  id: string;
+  threadId: string;
+  parentReplyId: string | null;
+  role: "user" | "assistant";
+  bodyMarkdown: string;
+  modelName: string;
+  createdAt: number;
+};
+
+export type AnnotationThread = {
+  id: string;
+  pageId: string;
+  pageTitle: string;
+  pageUrl: string;
+  pageSourceType: SourceType;
+  pageSourcePath: string;
+  annotationId: string;
+  quoteText: string;
+  headingContext: string;
+  color: string;
+  question: string;
+  needAi: boolean;
+  status: ThreadStatus;
+  createdAt: number;
+  updatedAt: number;
+  replies: ThreadReply[];
+};
+
+export type ApiTokenItem = {
+  id: string;
+  name: string;
+  tokenPrefix: string;
+  createdAt: number;
+  lastUsedAt: number | null;
+  expiresAt: number | null;
+};
+
+export type PodcastPhase = "queued" | "fetching" | "asr" | "cleaning" | "saving" | "done" | "error";
+
+export type PodcastJobStatus = {
+  jobId: string;
+  url: string;
+  status: "queued" | "running" | "done" | "error";
+  phase?: PodcastPhase;
+  stage: string;
+  provider: string;
+  asrCuesCount?: number;
+  cleanDoneChunks?: number;
+  cleanTotalChunks?: number;
+  cleanUsed?: boolean;
+  alreadyExists?: boolean;
+  createdAt?: number;
+  updatedAt?: number;
+  episode?: {
+    eid: string;
+    url: string;
+    title: string;
+    podcastName: string;
+    platform?: string;
+    audioUrl: string;
+    durationSec: number;
+    published: string;
+    timelineCount?: number;
+  };
+  pageId?: string;
+  error?: string;
+};
+
+export type PodcastConfigSummary = {
+  hasDeepseekKey: boolean;
+  asrProvider: string;
 };
 
 export type TaxonomyResponse = {
@@ -158,6 +249,9 @@ export const webApi = {
     tagId?: string;
     tagIds?: string[];
     ratings?: RatingFilter[];
+    sourceType?: SourceType | "";
+    docOrigin?: string;
+    threadStatus?: ThreadStatus | "";
     limit?: number;
     offset?: number;
   }) => {
@@ -170,12 +264,109 @@ export const webApi = {
     if (params.ratings && params.ratings.length > 0) {
       qs.set("ratings", params.ratings.join(","));
     }
+    if (params.sourceType) qs.set("source_type", params.sourceType);
+    if (params.docOrigin) qs.set("doc_origin", params.docOrigin);
+    if (params.threadStatus) qs.set("thread_status", params.threadStatus);
     qs.set("limit", String(params.limit ?? 30));
     qs.set("offset", String(params.offset ?? 0));
     return apiJson<PageListResponse>(`/api/pages?${qs.toString()}`);
   },
   getPage: (pageId: string) =>
     apiJson<PageDetailResponse>(`/api/pages/${encodeURIComponent(pageId)}`),
+  listThreads: (params?: { status?: ThreadStatus | ""; pageId?: string; limit?: number; offset?: number }) => {
+    const qs = new URLSearchParams();
+    if (params?.status) qs.set("status", params.status);
+    if (params?.pageId) qs.set("page_id", params.pageId);
+    if (params?.limit) qs.set("limit", String(params.limit));
+    if (params?.offset) qs.set("offset", String(params.offset));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return apiJson<{ threads: AnnotationThread[]; total: number; limit: number; offset: number }>(
+      `/api/v1/threads${suffix}`,
+    );
+  },
+  createThread: (payload: {
+    pageId: string;
+    annotationId?: string;
+    quoteText: string;
+    headingContext?: string;
+    color?: string;
+    question: string;
+    needAi: boolean;
+  }) =>
+    apiJson<AnnotationThread>("/api/v1/threads", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  addThreadReply: (
+    threadId: string,
+    payload: {
+      role: "user" | "assistant";
+      bodyMarkdown: string;
+      modelName?: string;
+      parentReplyId?: string | null;
+    },
+  ) =>
+    apiJson<{ reply: ThreadReply; thread: AnnotationThread }>(
+      `/api/v1/threads/${encodeURIComponent(threadId)}/replies`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+    ),
+  patchThread: (
+    threadId: string,
+    payload: { status?: ThreadStatus; question?: string; color?: string; needAi?: boolean },
+  ) =>
+    apiJson<AnnotationThread>(`/api/v1/threads/${encodeURIComponent(threadId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  deleteThread: (threadId: string) =>
+    apiJson<{ ok: boolean; id: string }>(`/api/v1/threads/${encodeURIComponent(threadId)}`, {
+      method: "DELETE",
+    }),
+  listTokens: () => apiJson<{ tokens: ApiTokenItem[] }>("/api/me/tokens"),
+  createToken: (name: string, expiresInDays?: number | null) =>
+    apiJson<ApiTokenItem & { token: string }>("/api/me/tokens", {
+      method: "POST",
+      body: JSON.stringify({ name, expiresInDays: expiresInDays ?? null }),
+    }),
+  revokeToken: (tokenId: string) =>
+    apiJson<{ ok: boolean }>(`/api/me/tokens/${encodeURIComponent(tokenId)}`, {
+      method: "DELETE",
+    }),
+  getPodcastConfig: () => apiJson<PodcastConfigSummary>("/api/v1/podcasts/config"),
+  listPodcastJobs: () => apiJson<{ jobs: PodcastJobStatus[] }>("/api/v1/podcasts/jobs"),
+  submitPodcastBatch: (payload: {
+    urls: string[];
+    category?: string;
+    tags?: string[];
+    asrProvider?: "auto" | "volcengine" | "dashscope" | "local";
+    deepseekApiKey?: string;
+    skipClean?: boolean;
+    force?: boolean;
+  }) =>
+    apiJson<{ jobs: PodcastJobStatus[]; errors: { url: string; error: string }[] }>(
+      "/api/v1/podcasts/batch",
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+    ),
+  submitXiaoyuzhouPodcast: (payload: {
+    url: string;
+    category?: string;
+    tags?: string[];
+    asrProvider?: "auto" | "volcengine" | "dashscope" | "local";
+    deepseekApiKey?: string;
+    skipClean?: boolean;
+  }) =>
+    apiJson<PodcastJobStatus>("/api/v1/podcasts/xiaoyuzhou", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  getPodcastJob: (jobId: string) =>
+    apiJson<PodcastJobStatus>(`/api/v1/podcasts/jobs/${encodeURIComponent(jobId)}`),
   createShare: (payload: {
     pageId: string;
     annotationIds?: string[];

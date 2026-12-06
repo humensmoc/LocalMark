@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useMemo, useRef, useState } from "react";
 import { colorInfo, type Annotation, type Color, type VideoMark } from "../../src/model";
 
 type Props = {
@@ -6,6 +6,8 @@ type Props = {
   annotations?: Annotation[];
   videoMarks?: VideoMark[];
   onImageClick?: (src: string) => void;
+  showContentNumbers?: boolean;
+  compact?: boolean;
 };
 
 type MarkLookup = {
@@ -104,11 +106,241 @@ function findMarkByNote(lookup: MarkLookup[], noteText: string): MarkLookup | un
   );
 }
 
+export type CiteSourceLink = {
+  label: string;
+  href: string;
+};
+
+export type CiteSourceInfo = {
+  num: string;
+  title: string;
+  summary: string;
+  links: CiteSourceLink[];
+  rawText: string;
+};
+
+const CITE_SOURCE_LINE_RE = /^\s*\[cite[\s-]+source\]\s*(\d+)\.\s*(.+)$/i;
+
+export function parseCiteSources(markdown: string): Map<string, CiteSourceInfo> {
+  const map = new Map<string, CiteSourceInfo>();
+  const lines = markdown.split(/\r?\n/);
+  let inFence = false;
+  let fenceToken = "";
+
+  for (const line of lines) {
+    const fm = line.match(/^\s*(```|~~~)/);
+    if (fm) {
+      if (!inFence) {
+        inFence = true;
+        fenceToken = fm[1];
+      } else if (line.trim().startsWith(fenceToken)) {
+        inFence = false;
+        fenceToken = "";
+      }
+      continue;
+    }
+    if (inFence) continue;
+    const m = line.match(CITE_SOURCE_LINE_RE);
+    if (!m) continue;
+    const num = m[1];
+    const body = m[2].trim();
+
+    const links: CiteSourceLink[] = [];
+    const seenHref = new Set<string>();
+    const mdLinkRe = /\[([^\]]+)\]\(([^)\s]+)\)/g;
+    let lm: RegExpExecArray | null;
+    while ((lm = mdLinkRe.exec(body)) !== null) {
+      const href = safeUrl(lm[2]);
+      if (href && !seenHref.has(href)) {
+        seenHref.add(href);
+        links.push({ label: lm[1].trim() || href, href });
+      }
+    }
+    const bareUrlRe = /https?:\/\/[^\s)<>]+/g;
+    let um: RegExpExecArray | null;
+    while ((um = bareUrlRe.exec(body)) !== null) {
+      const cleaned = um[0].replace(/[.,;!?。，；！？]+$/, "");
+      const href = safeUrl(cleaned);
+      if (href && !seenHref.has(href)) {
+        seenHref.add(href);
+        try {
+          const host = new URL(href).hostname.replace(/^www\./, "");
+          links.push({ label: `打开原链接 (${host})`, href });
+        } catch {
+          links.push({ label: href, href });
+        }
+      }
+    }
+
+    const cleanedText = body
+      .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, "$1")
+      .replace(/\[\[([^\]|]+)\|([^\]]+)\]\]/g, "$2")
+      .replace(/\[\[([^\]]+)\]\]/g, "$1")
+      .replace(/\s*-\s*https?:\/\/\S+/g, "")
+      .replace(/https?:\/\/\S+/g, "")
+      .trim();
+
+    const parts = cleanedText
+      .split(/\s+—\s+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const title = parts[0] ? `来源 ${num} · ${parts[0]}` : `来源 ${num}`;
+    const summary = parts.length > 1 ? parts.slice(1).join(" — ") : cleanedText;
+
+    map.set(num, { num, title, summary, links, rawText: body });
+  }
+  return map;
+}
+
+export function stripOutlinePrefix(text: string): string {
+  return String(text || "")
+    .trim()
+    .replace(/^\s*(?:第[一二三四五六七八九十百\d]+[章节部分篇]\s*[：:、.-]?\s*)/, "")
+    .replace(/^\s*(?:\d+(?:\.\d+)+|\d+[.、])\s*/, "")
+    .trim();
+}
+
+export function formatOutlineNumber(number: string): string {
+  const outline = String(number || "").trim();
+  if (!outline) return "";
+  return outline.includes(".") ? `${outline} ` : `${outline}. `;
+}
+
+export type OutlineHeading = {
+  id: string;
+  level: number;
+  text: string;
+  cleanText: string;
+  outlineNumber: string;
+};
+
+export type TocItem = {
+  id: string;
+  level: number;
+  text: string;
+};
+
+function stripInlineMarkdown(raw: string): string {
+  return raw
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/==([^=]+)==/g, "$1")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/\*([^*]+)\*/g, "$1")
+    .replace(/~~([^~]+)~~/g, "$1")
+    .trim();
+}
+
+function findFrontmatterEnd(lines: string[]): number {
+  if (!/^\uFEFF?---\s*$/.test(String(lines[0] || ""))) return -1;
+  for (let i = 1; i < lines.length; i++) {
+    if (/^(?:---|\.\.\.)\s*$/.test(String(lines[i] || ""))) return i;
+  }
+  return -1;
+}
+
+export function extractMarkdownOutline(markdown: string): OutlineHeading[] {
+  const lines = markdown.split(/\r?\n/);
+  const fmEnd = findFrontmatterEnd(lines);
+  const rawHeadings: Array<{ level: number; text: string }> = [];
+  let inFence = false;
+  let fenceToken = "";
+
+  for (let i = fmEnd + 1; i < lines.length; i++) {
+    const line = lines[i];
+    const fenceMatch = line.match(/^\s*(```|~~~)/);
+    if (fenceMatch) {
+      if (!inFence) {
+        inFence = true;
+        fenceToken = fenceMatch[1];
+      } else if (line.trim().startsWith(fenceToken)) {
+        inFence = false;
+        fenceToken = "";
+      }
+      continue;
+    }
+    if (inFence) continue;
+    const m = line.match(/^(#{1,6})\s+(.+)$/);
+    if (!m) continue;
+    const level = m[1].length;
+    const text = stripInlineMarkdown(m[2].replace(/\s+#*$/, "").trim());
+    if (!text) continue;
+    rawHeadings.push({ level, text });
+  }
+
+  const hasSingleArticleTitle = rawHeadings.filter((h) => h.level === 1).length === 1;
+  const counters: number[] = [];
+
+  return rawHeadings.map((heading, idx) => {
+    const level = Math.max(1, Math.min(heading.level, 6));
+    const numberingLevel = hasSingleArticleTitle ? level - 1 : level;
+    const cleanText = stripOutlinePrefix(heading.text) || heading.text;
+    if (numberingLevel <= 0) {
+      return {
+        id: `doc-toc-${idx}`,
+        level,
+        text: heading.text,
+        cleanText,
+        outlineNumber: "",
+      };
+    }
+    counters.length = numberingLevel;
+    counters[numberingLevel - 1] = (counters[numberingLevel - 1] || 0) + 1;
+    for (let c = 0; c < numberingLevel - 1; c++) {
+      if (!counters[c]) counters[c] = 1;
+    }
+    return {
+      id: `doc-toc-${idx}`,
+      level,
+      text: heading.text,
+      cleanText,
+      outlineNumber: counters.slice(0, numberingLevel).join("."),
+    };
+  });
+}
+
+export function extractMarkdownToc(markdown: string): TocItem[] {
+  const lines = markdown.split(/\r?\n/);
+  const items: TocItem[] = [];
+  let inFence = false;
+  let fenceToken = "";
+  let idx = 0;
+
+  for (const line of lines) {
+    const fenceMatch = line.match(/^\s*(```|~~~)/);
+    if (fenceMatch) {
+      if (!inFence) {
+        inFence = true;
+        fenceToken = fenceMatch[1];
+      } else if (line.trim().startsWith(fenceToken)) {
+        inFence = false;
+        fenceToken = "";
+      }
+      continue;
+    }
+    if (inFence) continue;
+    const m = line.match(/^(#{1,4})\s+(.+)$/);
+    if (!m) continue;
+    const level = m[1].length;
+    const text = stripInlineMarkdown(m[2].trim());
+    if (!text) continue;
+    items.push({ id: `doc-toc-${idx++}`, level, text });
+  }
+  return items;
+}
+
 type RenderContext = {
   lookup: MarkLookup[];
   assignedIds: Set<string>;
   lastHighlightHex: string | null;
   onImageClick?: (src: string) => void;
+  citeSources: Map<string, CiteSourceInfo>;
+  activeCiteRefId: string | null;
+  disableCitations?: boolean;
+  onCiteHover?: (num: string, el: HTMLElement) => void;
+  onCiteLeave?: () => void;
+  onCiteJump?: (num: string, refId: string) => void;
+  citeSerial: { current: number };
 };
 
 function renderInline(
@@ -117,9 +349,8 @@ function renderInline(
   keyPrefix = "in",
 ): React.ReactNode[] {
   const nodes: React.ReactNode[] = [];
-  // Match order: inline code, image, link, highlight ==...==, bold **...**, strike ~~...~~, italic *...*
   const tokenRe =
-    /(`[^`\n]+`)|(!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\))|(\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\))|(==(?=\S)(.+?)(?<=\S)==)|(\*\*(?=\S)(.+?)(?<=\S)\*\*)|(~~(?=\S)(.+?)(?<=\S)~~)|(\*(?=\S)([^*\n]+?)(?<=\S)\*)/g;
+    /(`[^`\n]+`)|(!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\))|(\[cite:\s*([0-9,\s]+)\])|(\[\[([^\]|\n]+?)(?:\|([^\]\n]+?))?\]\])|(\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\))|(==(?=\S)(.+?)(?<=\S)==)|(\*\*(?=\S)(.+?)(?<=\S)\*\*)|(~~(?=\S)(.+?)(?<=\S)~~)|(\*(?=\S)([^*\n]+?)(?<=\S)\*)|(https?:\/\/[^\s<>()]+)/gi;
 
   let last = 0;
   let idx = 0;
@@ -140,21 +371,66 @@ function renderInline(
       const src = safeUrl(match[4]);
       if (src) {
         nodes.push(
-          <img
-            key={key}
-            className="article-img"
-            src={src}
-            alt={alt}
-            loading="lazy"
-            onClick={() => ctx.onImageClick?.(src)}
-          />,
+          <span className="md-image" key={key}>
+            <img
+              className="md-image-el"
+              src={src}
+              alt={alt}
+              loading="lazy"
+              onClick={() => ctx.onImageClick?.(src)}
+            />
+          </span>,
         );
       } else {
         nodes.push(match[0]);
       }
-    } else if (match[5]) {
-      const label = match[6];
-      const href = safeUrl(match[7]);
+    } else if (match[5] && !ctx.disableCitations) {
+      const nums = match[6]
+        .split(",")
+        .map((n) => n.trim())
+        .filter((n) => /^\d+$/.test(n));
+      if (nums.length === 0) {
+        nodes.push(match[0]);
+      } else {
+        nodes.push(
+          <span className="cite-group" key={key}>
+            {nums.map((num, ni) => {
+              const refId = `cite-ref-${ctx.citeSerial.current++}`;
+              const isActive = ctx.activeCiteRefId === refId;
+              return (
+                <button
+                  key={`${key}-c-${ni}`}
+                  id={refId}
+                  type="button"
+                  className={`cite-ref${isActive ? " cite-active" : ""}`}
+                  data-cite-num={num}
+                  onMouseEnter={(e) => ctx.onCiteHover?.(num, e.currentTarget)}
+                  onFocus={(e) => ctx.onCiteHover?.(num, e.currentTarget)}
+                  onMouseLeave={() => ctx.onCiteLeave?.()}
+                  onBlur={() => ctx.onCiteLeave?.()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    ctx.onCiteJump?.(num, refId);
+                  }}
+                >
+                  {num}
+                </button>
+              );
+            })}
+          </span>,
+        );
+      }
+    } else if (match[7]) {
+      const target = match[8].trim();
+      const alias = match[9]?.trim() || target;
+      nodes.push(
+        <span className="md-wikilink" key={key} title={`Vault 笔记：${target}`}>
+          {alias}
+        </span>,
+      );
+    } else if (match[10]) {
+      const label = match[11];
+      const href = safeUrl(match[12]);
       if (href) {
         nodes.push(
           <a key={key} href={href} target="_blank" rel="noopener noreferrer">
@@ -164,10 +440,10 @@ function renderInline(
       } else {
         nodes.push(label);
       }
-    } else if (match[8]) {
-      const rawInner = match[9];
+    } else if (match[13]) {
+      const rawInner = match[14];
       const matched = findMarkByText(ctx.lookup, rawInner);
-      const markHex = matched?.hex || "#ffe68b";
+      const markHex = matched?.hex || "#f2c744";
       ctx.lastHighlightHex = markHex;
       let anchorId: string | undefined;
       if (matched && !ctx.assignedIds.has(matched.id)) {
@@ -176,7 +452,7 @@ function renderInline(
       }
       nodes.push(
         <mark
-          className="article-highlight"
+          className="article-highlight md-highlight"
           key={key}
           id={anchorId}
           data-mark-id={matched?.id}
@@ -185,24 +461,40 @@ function renderInline(
           {renderInline(rawInner, ctx, `${key}-m`)}
         </mark>,
       );
-    } else if (match[10]) {
+    } else if (match[15]) {
       nodes.push(
         <strong key={key}>
-          {renderInline(match[11], ctx, `${key}-b`)}
+          {renderInline(match[16], ctx, `${key}-b`)}
         </strong>,
       );
-    } else if (match[12]) {
+    } else if (match[17]) {
       nodes.push(
         <del key={key}>
-          {renderInline(match[13], ctx, `${key}-s`)}
+          {renderInline(match[18], ctx, `${key}-s`)}
         </del>,
       );
-    } else if (match[14]) {
+    } else if (match[19]) {
       nodes.push(
         <em key={key}>
-          {renderInline(match[15], ctx, `${key}-i`)}
+          {renderInline(match[20], ctx, `${key}-i`)}
         </em>,
       );
+    } else if (match[21]) {
+      const rawUrl = match[21].replace(/[.,;!?。，；！？]+$/, "");
+      const trailing = match[21].slice(rawUrl.length);
+      const href = safeUrl(rawUrl);
+      if (href) {
+        nodes.push(
+          <a key={key} href={href} target="_blank" rel="noopener noreferrer">
+            {rawUrl}
+          </a>,
+        );
+        if (trailing) nodes.push(trailing);
+      } else {
+        nodes.push(match[21]);
+      }
+    } else {
+      nodes.push(match[0]);
     }
     last = match.index + match[0].length;
   }
@@ -225,22 +517,105 @@ function parseTableRow(line: string): string[] {
     .map((cell) => cell.trim());
 }
 
-export function ArticleMarkdown({ markdown, annotations, videoMarks, onImageClick }: Props) {
+export function ArticleMarkdown({
+  markdown,
+  annotations,
+  videoMarks,
+  onImageClick,
+  showContentNumbers = true,
+  compact = false,
+}: Props) {
+  const citeSources = useMemo(() => parseCiteSources(markdown), [markdown]);
+  const outline = useMemo(
+    () => (compact ? [] : extractMarkdownOutline(markdown)),
+    [markdown, compact],
+  );
+  const [hoverCite, setHoverCite] = useState<{
+    info: CiteSourceInfo;
+    top: number;
+    left: number;
+  } | null>(null);
+  const [activeCite, setActiveCite] = useState<{ num: string; refId: string } | null>(null);
+  const hideTimerRef = useRef<number | null>(null);
+  const pointerInPopoverRef = useRef(false);
+
+  const scheduleHidePopover = () => {
+    if (hideTimerRef.current !== null) window.clearTimeout(hideTimerRef.current);
+    hideTimerRef.current = window.setTimeout(() => {
+      if (!pointerInPopoverRef.current) {
+        setHoverCite(null);
+      }
+    }, 140);
+  };
+
+  const handleCiteHover = (num: string, el: HTMLElement) => {
+    if (hideTimerRef.current !== null) window.clearTimeout(hideTimerRef.current);
+    const info = citeSources.get(num) || {
+      num,
+      title: `来源 ${num}`,
+      summary: "未在文末找到对应的 [cite source] 定义。",
+      links: [],
+      rawText: "",
+    };
+    const rect = el.getBoundingClientRect();
+    const popW = 360;
+    const left = Math.max(12, Math.min(rect.left, window.innerWidth - popW - 12));
+    const top = Math.min(window.innerHeight - 180, Math.max(56, rect.bottom + 8));
+    setHoverCite({ info, top, left });
+  };
+
+  const handleCiteJump = (num: string, refId?: string) => {
+    setHoverCite(null);
+    if (refId) {
+      setActiveCite({ num, refId });
+    }
+    const el = document.getElementById(`cite-source-${num}`);
+    if (el) {
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  };
+
+  const handleReturnToCite = (refId: string) => {
+    setActiveCite(null);
+    const el = document.getElementById(refId);
+    if (el) {
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+      el.classList.remove("cite-return-highlight");
+      void el.offsetWidth;
+      el.classList.add("cite-return-highlight");
+      window.setTimeout(() => el.classList.remove("cite-return-highlight"), 1300);
+    }
+  };
+
   const ctx: RenderContext = {
     lookup: buildLookup(annotations, videoMarks),
     assignedIds: new Set<string>(),
     lastHighlightHex: null,
     onImageClick,
+    citeSources,
+    activeCiteRefId: activeCite?.refId ?? null,
+    onCiteHover: handleCiteHover,
+    onCiteLeave: scheduleHidePopover,
+    onCiteJump: handleCiteJump,
+    citeSerial: { current: 1 },
   };
 
   const lines = markdown.split(/\r?\n/);
+  const fmEnd = findFrontmatterEnd(lines);
   const blocks: React.ReactNode[] = [];
-  let i = 0;
+  let i = fmEnd >= 0 ? fmEnd + 1 : 0;
+  let headingIdx = 0;
 
   while (i < lines.length) {
     const line = lines[i];
 
     if (!line.trim()) {
+      i++;
+      continue;
+    }
+
+    // Skip standalone HTML comments (e.g. <!-- source_count: 6 -->)
+    if (/^\s*<!--[\s\S]*?-->\s*$/.test(line)) {
       i++;
       continue;
     }
@@ -274,12 +649,32 @@ export function ArticleMarkdown({ markdown, annotations, videoMarks, onImageClic
     // Heading
     const headingMatch = line.match(/^(#{1,6})\s+(.+)$/);
     if (headingMatch) {
-      const level = headingMatch[1].length;
-      const content = renderInline(headingMatch[2].trim(), ctx, `h-${i}`);
-      const Tag = (`h${Math.min(6, level + 1)}` as unknown) as keyof React.JSX.IntrinsicElements;
+      const level = Math.min(headingMatch[1].length, 6);
+      const rawText = headingMatch[2].replace(/\s+#*$/, "").trim();
+      const plainText = stripInlineMarkdown(rawText);
+      const outlineItem = !compact ? outline[headingIdx] : undefined;
+      if (!compact && plainText) headingIdx++;
+
+      const headingId = outlineItem?.id;
+      const outlineNumber = outlineItem?.outlineNumber || "";
+      const displayRaw = outlineNumber ? stripOutlinePrefix(rawText) || rawText : rawText;
+      const Tag = `h${level}` as keyof React.JSX.IntrinsicElements;
+
       blocks.push(
-        <Tag className={`article-h article-h${level}`} key={`h-${i}`}>
-          {content}
+        <Tag
+          className={`report-heading level-${level} article-h article-h${level}`}
+          id={headingId}
+          data-heading-text={plainText || undefined}
+          key={`h-${i}`}
+        >
+          {!compact && showContentNumbers && outlineNumber ? (
+            <>
+              <span className="outline-number">{formatOutlineNumber(outlineNumber)}</span>
+              <span className="outline-text">{renderInline(displayRaw, ctx, `h-${i}`)}</span>
+            </>
+          ) : (
+            <span className="outline-text">{renderInline(displayRaw, ctx, `h-${i}`)}</span>
+          )}
         </Tag>,
       );
       i++;
@@ -296,8 +691,8 @@ export function ArticleMarkdown({ markdown, annotations, videoMarks, onImageClic
         i++;
       }
       blocks.push(
-        <div className="article-table-wrap" key={`tbl-${i}`}>
-          <table className="article-table">
+        <div className="table-wrap" key={`tbl-${i}`}>
+          <table className="markdown-table">
             <thead>
               <tr>
                 {headerCells.map((cell, ci) => (
@@ -320,7 +715,7 @@ export function ArticleMarkdown({ markdown, annotations, videoMarks, onImageClic
       continue;
     }
 
-    // Blockquote / Obsidian Callout (inline annotation note without "批注" title)
+    // Blockquote / Obsidian Callout
     if (/^\s*>\s?/.test(line)) {
       const quoteLines: string[] = [];
       const startIdx = i;
@@ -356,7 +751,7 @@ export function ArticleMarkdown({ markdown, annotations, videoMarks, onImageClic
         );
       } else {
         blocks.push(
-          <blockquote className="article-quote" key={`bq-${startIdx}`}>
+          <blockquote className="markdown-blockquote" key={`bq-${startIdx}`}>
             {quoteLines.map((ql, qi) => (
               <p key={qi}>{renderInline(ql, ctx, `bq-${startIdx}-${qi}`)}</p>
             ))}
@@ -366,39 +761,88 @@ export function ArticleMarkdown({ markdown, annotations, videoMarks, onImageClic
       continue;
     }
 
-    // Unordered list
-    if (/^\s*[-*+]\s+/.test(line)) {
-      const items: string[] = [];
-      const startIdx = i;
-      while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) {
-        items.push(lines[i].replace(/^\s*[-*+]\s+/, ""));
-        i++;
-      }
+    // [cite source] n. ... line (exact markdown-reader .source-line)
+    const citeSourceMatch = line.match(CITE_SOURCE_LINE_RE);
+    if (citeSourceMatch) {
+      const num = citeSourceMatch[1];
+      const bodyText = citeSourceMatch[2].trim();
+      const isHighlighted = activeCite?.num === num;
+      const sourceCtx: RenderContext = { ...ctx, disableCitations: true };
       blocks.push(
-        <ul className="article-list" key={`ul-${startIdx}`}>
-          {items.map((item, li) => (
-            <li key={li}>{renderInline(item, ctx, `ul-${startIdx}-${li}`)}</li>
-          ))}
-        </ul>,
+        <div
+          className={`list-line ordered-line source-line${isHighlighted ? " source-highlight" : ""}`}
+          id={`cite-source-${num}`}
+          data-source-number={num}
+          key={`cs-${i}-${num}`}
+        >
+          <span className="list-marker">{num}.</span>
+          <span className="list-body">{renderInline(bodyText, sourceCtx, `cs-${i}`)}</span>
+          {isHighlighted && activeCite && (
+            <button
+              type="button"
+              className="source-return"
+              onClick={() => handleReturnToCite(activeCite.refId)}
+            >
+              返回正文
+            </button>
+          )}
+        </div>,
       );
+      i++;
       continue;
     }
 
-    // Ordered list
-    if (/^\s*\d+\.\s+/.test(line)) {
-      const items: string[] = [];
-      const startIdx = i;
-      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
-        items.push(lines[i].replace(/^\s*\d+\.\s+/, ""));
-        i++;
+    // Unordered or Task list item (markdown-reader .list-line)
+    const ulMatch = line.match(/^(\s*)[-*+]\s+(.*)$/);
+    if (ulMatch) {
+      const indent = Math.floor(ulMatch[1].replace(/\t/g, "  ").length / 2);
+      const rawBody = ulMatch[2];
+      const taskMatch = rawBody.match(/^\[([ xX])\]\s+(.*)$/);
+      if (taskMatch) {
+        const checked = taskMatch[1].toLowerCase() === "x";
+        blocks.push(
+          <div
+            className={`list-line task-line${checked ? " task-line--checked" : ""}`}
+            style={{ ["--md-indent-level" as string]: indent }}
+            key={`tl-${i}`}
+          >
+            <span className="list-marker task-marker">
+              <input type="checkbox" className="task-checkbox" checked={checked} readOnly />
+            </span>
+            <span className="list-body">{renderInline(taskMatch[2], ctx, `tl-${i}`)}</span>
+          </div>,
+        );
+      } else {
+        blocks.push(
+          <div
+            className="list-line"
+            style={{ ["--md-indent-level" as string]: indent }}
+            key={`ul-${i}`}
+          >
+            <span className="list-marker">•</span>
+            <span className="list-body">{renderInline(rawBody, ctx, `ul-${i}`)}</span>
+          </div>,
+        );
       }
+      i++;
+      continue;
+    }
+
+    // Ordered list item (markdown-reader .list-line.ordered-line)
+    const olMatch = line.match(/^(\s*)(\d+)\.\s+(.*)$/);
+    if (olMatch) {
+      const indent = Math.floor(olMatch[1].replace(/\t/g, "  ").length / 2);
       blocks.push(
-        <ol className="article-list" key={`ol-${startIdx}`}>
-          {items.map((item, li) => (
-            <li key={li}>{renderInline(item, ctx, `ol-${startIdx}-${li}`)}</li>
-          ))}
-        </ol>,
+        <div
+          className="list-line ordered-line"
+          style={{ ["--md-indent-level" as string]: indent }}
+          key={`ol-${i}`}
+        >
+          <span className="list-marker">{olMatch[2]}.</span>
+          <span className="list-body">{renderInline(olMatch[3], ctx, `ol-${i}`)}</span>
+        </div>,
       );
+      i++;
       continue;
     }
 
@@ -408,6 +852,8 @@ export function ArticleMarkdown({ markdown, annotations, videoMarks, onImageClic
     while (
       i < lines.length &&
       lines[i].trim() &&
+      !CITE_SOURCE_LINE_RE.test(lines[i]) &&
+      !/^\s*<!--[\s\S]*?-->\s*$/.test(lines[i]) &&
       !/^\s*(?:```|~~~|#{1,6}\s+|>\s?|[-*+]\s+|\d+\.\s+|(?:---+|___+|\*\*\*+)\s*$)/.test(lines[i])
     ) {
       paraLines.push(stripLeadingTimestamp(lines[i]));
@@ -425,5 +871,54 @@ export function ArticleMarkdown({ markdown, annotations, videoMarks, onImageClic
     );
   }
 
-  return <div className="article-body">{blocks}</div>;
+  return (
+    <div
+      className={
+        compact
+          ? "article-body article-body--compact"
+          : "article-body report-file markdown-body"
+      }
+    >
+      {blocks}
+      {hoverCite && (
+        <div
+          className="cite-hover-popover"
+          role="tooltip"
+          style={{ top: `${hoverCite.top}px`, left: `${hoverCite.left}px` }}
+          onMouseEnter={() => {
+            pointerInPopoverRef.current = true;
+            if (hideTimerRef.current !== null) window.clearTimeout(hideTimerRef.current);
+          }}
+          onMouseLeave={() => {
+            pointerInPopoverRef.current = false;
+            setHoverCite(null);
+          }}
+        >
+          <div className="cite-hover-title">{hoverCite.info.title}</div>
+          {hoverCite.info.summary && (
+            <div className="cite-hover-summary">{hoverCite.info.summary}</div>
+          )}
+          <div className="cite-hover-links">
+            {hoverCite.info.links.map((lk, idx) => (
+              <a
+                key={idx}
+                href={lk.href}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                {lk.label} ↗
+              </a>
+            ))}
+            <button
+              type="button"
+              className="cite-hover-jump"
+              onClick={() => handleCiteJump(hoverCite.info.num)}
+            >
+              跳到文末来源 ↓
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
 }

@@ -2,15 +2,23 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { colorInfo, type Color, type Page, type Taxonomy } from "../../src/model";
 import {
   webApi,
+  type ApiTokenItem,
   type CreatedShareResponse,
   type FilterFacets,
   type MyShareItem,
+  type PageDetailResponse,
   type PageSummary,
+  type PodcastConfigSummary,
+  type PodcastJobStatus,
+  type PodcastPhase,
   type RatingFilter,
+  type SourceType,
+  type ThreadStatus,
   type UserInfo,
 } from "./api";
 import { SharePublicView } from "./SharePublicView";
 import { ArticleMarkdown } from "./ArticleMarkdown";
+import { DocumentReader } from "./DocumentReader";
 
 function formatHost(url: string): string {
   try {
@@ -158,6 +166,10 @@ export function App() {
   const [categoryId, setCategoryId] = useState("");
   const [selectedTagIds, setSelectedTagIds] = useState<string[]>([]);
   const [selectedRatings, setSelectedRatings] = useState<RatingFilter[]>([]);
+  const [sourceFilter, setSourceFilter] = useState<
+    "" | "web" | "video_transcript" | "podcast_transcript" | "markdown_ai" | "markdown_handwritten"
+  >("");
+  const [threadStatusFilter, setThreadStatusFilter] = useState<"" | ThreadStatus>("");
   const [facets, setFacets] = useState<FilterFacets | undefined>(undefined);
 
   // Collapsible states inside FAB search & filter drawer (show categories & multi-select tags by default)
@@ -171,8 +183,13 @@ export function App() {
   const [loadingList, setLoadingList] = useState(false);
   const [listError, setListError] = useState("");
 
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const initialDocMatch = /^\/doc\/([^/]+)$/.exec(window.location.pathname);
+  const [selectedId, setSelectedId] = useState<string | null>(
+    initialDocMatch ? decodeURIComponent(initialDocMatch[1]) : null,
+  );
   const [detail, setDetail] = useState<Page | null>(null);
+  const [detailMeta, setDetailMeta] = useState<PageDetailResponse | null>(null);
+  const [forceReaderMode, setForceReaderMode] = useState<boolean>(Boolean(initialDocMatch));
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [detailError, setDetailError] = useState("");
   const [copiedArticleNotice, setCopiedArticleNotice] = useState("");
@@ -198,6 +215,25 @@ export function App() {
   const [myShares, setMyShares] = useState<MyShareItem[]>([]);
   const [loadingShares, setLoadingShares] = useState(false);
   const [sharesError, setSharesError] = useState("");
+
+  // Podcast import & API Token modals
+  const [showPodcastModal, setShowPodcastModal] = useState(false);
+  const [podcastUrlsText, setPodcastUrlsText] = useState("");
+  const [podcastDeepseekKey, setPodcastDeepseekKey] = useState("");
+  const [showCustomKeyInput, setShowCustomKeyInput] = useState(false);
+  const [podcastConfig, setPodcastConfig] = useState<PodcastConfigSummary | null>(null);
+  const [podcastBusy, setPodcastBusy] = useState(false);
+  const [podcastError, setPodcastError] = useState("");
+  const [podcastBatchErrors, setPodcastBatchErrors] = useState<{ url: string; error: string }[]>([]);
+  const [podcastJobs, setPodcastJobs] = useState<PodcastJobStatus[]>([]);
+  const [podcastLogFilter, setPodcastLogFilter] = useState<"all" | "active" | "done" | "error">("all");
+
+  const [showTokensModal, setShowTokensModal] = useState(false);
+  const [apiTokens, setApiTokens] = useState<ApiTokenItem[]>([]);
+  const [newTokenName, setNewTokenName] = useState("Mac Vault & Agent");
+  const [createdToken, setCreatedToken] = useState("");
+  const [tokensBusy, setTokensBusy] = useState(false);
+  const [tokensError, setTokensError] = useState("");
 
   useEffect(() => {
     void webApi
@@ -232,6 +268,22 @@ export function App() {
       .catch(() => {});
   }, [user]);
 
+  const resolvedSourceParams = useMemo((): {
+    sourceType?: SourceType | "";
+    docOrigin?: string;
+  } => {
+    if (sourceFilter === "markdown_ai") {
+      return { sourceType: "markdown_doc", docOrigin: "ai_generated" };
+    }
+    if (sourceFilter === "markdown_handwritten") {
+      return { sourceType: "markdown_doc", docOrigin: "handwritten" };
+    }
+    if (sourceFilter) {
+      return { sourceType: sourceFilter };
+    }
+    return {};
+  }, [sourceFilter]);
+
   useEffect(() => {
     if (!user) return;
     let active = true;
@@ -243,6 +295,9 @@ export function App() {
         categoryId,
         tagIds: selectedTagIds,
         ratings: selectedRatings,
+        sourceType: resolvedSourceParams.sourceType,
+        docOrigin: resolvedSourceParams.docOrigin,
+        threadStatus: threadStatusFilter,
         limit: 30,
         offset: 0,
       })
@@ -261,11 +316,13 @@ export function App() {
     return () => {
       active = false;
     };
-  }, [user, debouncedQuery, categoryId, selectedTagIds, selectedRatings]);
+  }, [user, debouncedQuery, categoryId, selectedTagIds, selectedRatings, resolvedSourceParams, threadStatusFilter]);
 
   useEffect(() => {
     if (!user || !selectedId) {
       setDetail(null);
+      setDetailMeta(null);
+      setForceReaderMode(false);
       setDetailError("");
       setFabView("closed");
       return;
@@ -279,6 +336,7 @@ export function App() {
       .then((res) => {
         if (active) {
           setDetail(res.data);
+          setDetailMeta(res);
           setCopiedArticleNotice("");
           setShareMode(false);
           setCreatedShare(null);
@@ -344,7 +402,11 @@ export function App() {
   }, [taxonomy, facets, selectedTagIds]);
 
   const activeFilterCount =
-    Number(Boolean(categoryId)) + selectedTagIds.length + selectedRatings.length;
+    Number(Boolean(categoryId)) +
+    selectedTagIds.length +
+    selectedRatings.length +
+    Number(Boolean(sourceFilter)) +
+    Number(Boolean(threadStatusFilter));
 
   function toggleTag(tid: string) {
     setSelectedTagIds((prev) =>
@@ -362,6 +424,24 @@ export function App() {
     setCategoryId("");
     setSelectedTagIds([]);
     setSelectedRatings([]);
+    setSourceFilter("");
+    setThreadStatusFilter("");
+  }
+
+  function openDocument(pageId: string, fullscreenReader = false) {
+    setSelectedId(pageId);
+    setForceReaderMode(fullscreenReader);
+    if (window.location.pathname !== `/doc/${pageId}`) {
+      window.history.replaceState(null, "", `/doc/${pageId}`);
+    }
+  }
+
+  function closeDocument() {
+    setSelectedId(null);
+    setForceReaderMode(false);
+    if (window.location.pathname.startsWith("/doc/")) {
+      window.history.replaceState(null, "", "/");
+    }
   }
 
   async function handleLogin(e: React.FormEvent) {
@@ -398,6 +478,9 @@ export function App() {
         categoryId,
         tagIds: selectedTagIds,
         ratings: selectedRatings,
+        sourceType: resolvedSourceParams.sourceType,
+        docOrigin: resolvedSourceParams.docOrigin,
+        threadStatus: threadStatusFilter,
         limit: 30,
         offset: pages.length,
       });
@@ -412,6 +495,8 @@ export function App() {
 
   async function openMyShares() {
     setFabView("closed");
+    setShowPodcastModal(false);
+    setShowTokensModal(false);
     setShowMyShares(true);
     setSelectedId(null);
     setLoadingShares(true);
@@ -510,6 +595,96 @@ export function App() {
   }
 
   // Reusable Floating Action Ball rendered across list, detail, and my-shares views
+  async function openTokensModal() {
+    setFabView("closed");
+    setShowMyShares(false);
+    setShowPodcastModal(false);
+    setShowTokensModal(true);
+    setTokensBusy(true);
+    setTokensError("");
+    setCreatedToken("");
+    try {
+      const res = await webApi.listTokens();
+      setApiTokens(res.tokens);
+    } catch (e) {
+      setTokensError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setTokensBusy(false);
+    }
+  }
+
+  async function handleCreateToken(e: React.FormEvent) {
+    e.preventDefault();
+    if (tokensBusy) return;
+    setTokensBusy(true);
+    setTokensError("");
+    try {
+      const created = await webApi.createToken(newTokenName.trim() || "Personal API Token");
+      setCreatedToken(created.token);
+      const res = await webApi.listTokens();
+      setApiTokens(res.tokens);
+    } catch (err) {
+      setTokensError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setTokensBusy(false);
+    }
+  }
+
+  async function handleRevokeToken(tokenId: string) {
+    try {
+      await webApi.revokeToken(tokenId);
+      setApiTokens((prev) => prev.filter((t) => t.id !== tokenId));
+    } catch (err) {
+      setTokensError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  const refreshPodcastJobs = async () => {
+    try {
+      const res = await webApi.listPodcastJobs();
+      setPodcastJobs(res.jobs);
+    } catch {}
+  };
+
+  useEffect(() => {
+    if (!showPodcastModal || !user) return;
+    void webApi.getPodcastConfig().then(setPodcastConfig).catch(() => {});
+    void refreshPodcastJobs();
+    const timer = window.setInterval(() => {
+      void refreshPodcastJobs();
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [showPodcastModal, user]);
+
+  async function handleSubmitPodcast(e: React.FormEvent) {
+    e.preventDefault();
+    const urls = podcastUrlsText
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (urls.length === 0 || podcastBusy) return;
+    setPodcastBusy(true);
+    setPodcastError("");
+    setPodcastBatchErrors([]);
+    try {
+      const res = await webApi.submitPodcastBatch({
+        urls,
+        ...(podcastDeepseekKey.trim() ? { deepseekApiKey: podcastDeepseekKey.trim() } : {}),
+      });
+      if (res.errors?.length) {
+        setPodcastBatchErrors(res.errors);
+      }
+      if (res.jobs?.length) {
+        setPodcastUrlsText("");
+      }
+      await refreshPodcastJobs();
+    } catch (err) {
+      setPodcastError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setPodcastBusy(false);
+    }
+  }
+
   function renderFab() {
     const totalMarks = detail ? detail.annotations.length + (detail.videoMarks?.length ?? 0) : 0;
     const inDetail = Boolean(selectedId && detail);
@@ -575,6 +750,65 @@ export function App() {
                     aria-label="搜索摘录"
                   />
                 )}
+              </div>
+
+              {/* 来源类型筛选 */}
+              <div className="lm-filter-section">
+                <div className="lm-section-toggle" style={{ cursor: "default" }}>
+                  <span className="lm-section-title">来源类型</span>
+                  <span className="lm-section-hint">单选</span>
+                </div>
+                <div className="lm-chip-grid" role="group" aria-label="来源类型筛选">
+                  {(
+                    [
+                      ["", "全部"],
+                      ["web", "网页"],
+                      ["video_transcript", "视频"],
+                      ["podcast_transcript", "播客"],
+                      ["markdown_ai", "本地 AI 稿"],
+                      ["markdown_handwritten", "本地手写稿"],
+                    ] as const
+                  ).map(([val, label]) => (
+                    <button
+                      key={val || "all"}
+                      type="button"
+                      className={`lm-chip${sourceFilter === val ? " active" : ""}`}
+                      onClick={() => setSourceFilter(val)}
+                    >
+                      <span>{label}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* AI 追问状态筛选 */}
+              <div className="lm-filter-section">
+                <div className="lm-section-toggle" style={{ cursor: "default" }}>
+                  <span className="lm-section-title">AI 追问状态</span>
+                  <span className="lm-section-hint">单选</span>
+                </div>
+                <div className="lm-chip-grid" role="group" aria-label="AI 追问状态筛选">
+                  {(
+                    [
+                      ["", "全部"],
+                      ["open", "待 AI 回复"],
+                      ["pending_review", "待我验收"],
+                      ["resolved", "已解决"],
+                    ] as const
+                  ).map(([val, label]) => (
+                    <button
+                      key={val || "all"}
+                      type="button"
+                      className={`lm-chip${threadStatusFilter === val ? " active" : ""}`}
+                      onClick={() => setThreadStatusFilter(val)}
+                    >
+                      <span>{label}</span>
+                      {val && facets?.threadStatuses?.[val] !== undefined && (
+                        <span className="lm-chip-count">{facets.threadStatuses[val]}</span>
+                      )}
+                    </button>
+                  ))}
+                </div>
               </div>
 
               {taxonomy && (
@@ -819,13 +1053,35 @@ export function App() {
               </button>
             )}
             {inHome && (
-              <button
-                type="button"
-                className="fab-menu-item"
-                onClick={() => void openMyShares()}
-              >
-                <span>我的分享</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  className="fab-menu-item"
+                  onClick={() => {
+                    setFabView("closed");
+                    setShowMyShares(false);
+                    setShowTokensModal(false);
+                    setShowPodcastModal(true);
+                    setPodcastError("");
+                  }}
+                >
+                  <span>导入小宇宙播客</span>
+                </button>
+                <button
+                  type="button"
+                  className="fab-menu-item"
+                  onClick={() => void openTokensModal()}
+                >
+                  <span>API Token 管理</span>
+                </button>
+                <button
+                  type="button"
+                  className="fab-menu-item"
+                  onClick={() => void openMyShares()}
+                >
+                  <span>我的分享</span>
+                </button>
+              </>
             )}
             {(inDetail || showMyShares) && (
               <button
@@ -928,6 +1184,342 @@ export function App() {
     );
   }
 
+  if (showPodcastModal) {
+    const PHASE_STEPS: { key: PodcastPhase; label: string }[] = [
+      { key: "fetching", label: "1. 解析链接" },
+      { key: "asr", label: "2. 语音识别" },
+      { key: "cleaning", label: "3. AI 分段整理" },
+      { key: "done", label: "4. 入库完成" },
+    ];
+    const phaseRank = (p?: PodcastPhase): number => {
+      switch (p) {
+        case "fetching":
+          return 1;
+        case "asr":
+          return 2;
+        case "cleaning":
+          return 3;
+        case "saving":
+          return 3.5;
+        case "done":
+          return 4;
+        default:
+          return 0;
+      }
+    };
+    const runningCount = podcastJobs.filter((j) => j.status === "queued" || j.status === "running").length;
+    const doneCount = podcastJobs.filter((j) => j.status === "done").length;
+    const errorCount = podcastJobs.filter((j) => j.status === "error").length;
+    const visiblePodcastJobs = podcastJobs.filter((j) => {
+      if (podcastLogFilter === "active") return j.status === "queued" || j.status === "running";
+      if (podcastLogFilter === "done") return j.status === "done";
+      if (podcastLogFilter === "error") return j.status === "error";
+      return true;
+    });
+
+    return (
+      <div className="shell">
+        <main className="content">
+          <div className="compact-back-row">
+            <button
+              type="button"
+              className="back-inline"
+              onClick={() => setShowPodcastModal(false)}
+            >
+              ← 返回
+            </button>
+            <h1 className="inline-page-title">导入播客（小宇宙 / 机核 / Apple Podcasts）</h1>
+          </div>
+          <form className="lm-page-card" style={{ gap: "12px", marginBottom: "16px" }} onSubmit={(e) => void handleSubmitPodcast(e)}>
+            <p className="muted small" style={{ margin: 0 }}>
+              支持一次粘贴 1 条或多条链接（每行一条）：小宇宙（xiaoyuzhoufm.com/episode/...）、机核电台（gcores.com/radios/...）或 Apple Podcasts（podcasts.apple.com/.../id...?i=...）。服务端自动去重排队串行处理，并实时显示当前处于语音识别还是 AI 分段整理阶段。
+            </p>
+            <textarea
+              className="podcast-batch-textarea"
+              rows={4}
+              placeholder={"https://www.gcores.com/radios/183674\nhttps://www.xiaoyuzhoufm.com/episode/...\nhttps://podcasts.apple.com/cn/podcast/.../id...?i=..."}
+              value={podcastUrlsText}
+              onChange={(e) => setPodcastUrlsText(e.target.value)}
+            />
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "10px", alignItems: "center", justifyContent: "space-between" }}>
+              <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+                <button type="submit" className="lm-reader-btn primary" disabled={podcastBusy || !podcastUrlsText.trim()}>
+                  {podcastBusy ? "提交中…" : "加入转写队列"}
+                </button>
+                <span className="muted small">
+                  {podcastConfig?.hasDeepseekKey
+                    ? `已自动使用服务端 DeepSeek Key（ASR 引擎：${podcastConfig.asrProvider}）`
+                    : `服务端未配置 DeepSeek Key（当前仅产出未精校逐字稿，ASR 引擎：${podcastConfig?.asrProvider || "local"}）`}
+                </span>
+              </div>
+              {!podcastConfig?.hasDeepseekKey && (
+                <button
+                  type="button"
+                  className="lm-text-action"
+                  onClick={() => setShowCustomKeyInput((v) => !v)}
+                >
+                  {showCustomKeyInput ? "收起临时 Key" : "临时填写 DeepSeek Key"}
+                </button>
+              )}
+            </div>
+            {showCustomKeyInput && !podcastConfig?.hasDeepseekKey && (
+              <input
+                className="search-input"
+                type="password"
+                placeholder="临时 DeepSeek API Key（若已配到服务器环境变量则无需填写）"
+                value={podcastDeepseekKey}
+                onChange={(e) => setPodcastDeepseekKey(e.target.value)}
+              />
+            )}
+            {podcastError && <p className="error">{podcastError}</p>}
+            {podcastBatchErrors.length > 0 && (
+              <div className="podcast-batch-errors">
+                {podcastBatchErrors.map((item, idx) => (
+                  <p className="error" key={idx} style={{ margin: "2px 0" }}>
+                    {item.url}：{item.error}
+                  </p>
+                ))}
+              </div>
+            )}
+          </form>
+
+          <div className="list-status" style={{ marginBottom: "10px", flexWrap: "wrap", gap: "8px" }}>
+            <div className="quick-filter-row" role="group" aria-label="任务日志筛选">
+              {(
+                [
+                  ["all", `全部记录 (${podcastJobs.length})`],
+                  ["active", `进行中 (${runningCount})`],
+                  ["done", `已完成 (${doneCount})`],
+                  ["error", `失败/中断 (${errorCount})`],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  className={`lm-chip compact${podcastLogFilter === key ? " active" : ""}`}
+                  onClick={() => setPodcastLogFilter(key)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <button type="button" className="lm-text-action" onClick={() => void refreshPodcastJobs()}>
+              立即刷新
+            </button>
+          </div>
+
+          <div className="page-list">
+            {visiblePodcastJobs.length === 0 ? (
+              <p className="muted small">当前筛选下暂无播客识别记录。</p>
+            ) : (
+              visiblePodcastJobs.map((job) => {
+                const rank = phaseRank(job.phase);
+                const hasChunkProg = (job.cleanTotalChunks ?? 0) > 0;
+                const chunkPct = hasChunkProg
+                  ? Math.min(100, Math.round(((job.cleanDoneChunks ?? 0) / (job.cleanTotalChunks || 1)) * 100))
+                  : 0;
+                return (
+                  <article key={job.jobId} className="lm-page-card podcast-job-card">
+                    <div className="podcast-job-head">
+                      <div>
+                        <strong className="podcast-job-title">
+                          {job.episode?.title || job.url}
+                        </strong>
+                        <div className="muted small">
+                          {job.episode ? `${job.episode.podcastName} · ` : ""}
+                          引擎：{job.provider || "local"}
+                          {job.episode?.durationSec ? ` · 时长 ${formatTime(job.episode.durationSec)}` : ""}
+                          {(job.episode?.timelineCount ?? 0) > 0 ? ` · 官方时间轴 ${job.episode?.timelineCount} 条` : ""}
+                          {(job.asrCuesCount ?? 0) > 0 ? ` · 识别 ${job.asrCuesCount} 句` : ""}
+                        </div>
+                      </div>
+                      <span className={`podcast-status-pill status-${job.status}`}>
+                        {job.alreadyExists
+                          ? "已转写过"
+                          : job.status === "queued"
+                            ? "排队中"
+                            : job.status === "running"
+                              ? "处理中"
+                              : job.status === "done"
+                                ? "已完成"
+                                : "失败"}
+                      </span>
+                    </div>
+
+                    <div className="podcast-stepper">
+                      {PHASE_STEPS.map((st, idx) => {
+                        const stepNum = idx + 1;
+                        const isDone = job.status === "done" || rank > stepNum;
+                        const isCurrent = job.status === "running" && Math.floor(rank) === stepNum;
+                        return (
+                          <span
+                            key={st.key}
+                            className={`podcast-step${isDone ? " done" : ""}${isCurrent ? " current" : ""}`}
+                          >
+                            {st.label}
+                          </span>
+                        );
+                      })}
+                    </div>
+
+                    <div className="podcast-stage-line">
+                      <span>{job.stage}</span>
+                      {hasChunkProg && (
+                        <span className="muted small">
+                          分段整理：{job.cleanDoneChunks}/{job.cleanTotalChunks}（{chunkPct}%）
+                        </span>
+                      )}
+                    </div>
+
+                    {hasChunkProg && job.status === "running" && (
+                      <div className="podcast-progress-track">
+                        <div className="podcast-progress-fill" style={{ width: `${chunkPct}%` }} />
+                      </div>
+                    )}
+
+                    {job.error && (
+                      <div style={{ display: "grid", gap: "8px" }}>
+                        <p className="error" style={{ margin: 0 }}>{job.error}</p>
+                        <div>
+                          <button
+                            type="button"
+                            className="lm-reader-btn"
+                            onClick={() => {
+                              void webApi
+                                .submitPodcastBatch({
+                                  urls: [job.url],
+                                  force: true,
+                                  ...(podcastDeepseekKey.trim()
+                                    ? { deepseekApiKey: podcastDeepseekKey.trim() }
+                                    : {}),
+                                })
+                                .then(() => refreshPodcastJobs());
+                            }}
+                          >
+                            重新识别
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {job.status === "done" && job.pageId && (
+                      <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+                        <button
+                          type="button"
+                          className="lm-reader-btn primary"
+                          onClick={() => {
+                            const pid = job.pageId!;
+                            setShowPodcastModal(false);
+                            openDocument(pid, true);
+                          }}
+                        >
+                          立即全屏阅读与标注
+                        </button>
+                        {job.alreadyExists && (
+                          <button
+                            type="button"
+                            className="lm-reader-btn"
+                            onClick={() => {
+                              void webApi
+                                .submitPodcastBatch({
+                                  urls: [job.url],
+                                  force: true,
+                                  ...(podcastDeepseekKey.trim()
+                                    ? { deepseekApiKey: podcastDeepseekKey.trim() }
+                                    : {}),
+                                })
+                                .then(() => refreshPodcastJobs());
+                            }}
+                          >
+                            强制重新识别
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </article>
+                );
+              })
+            )}
+          </div>
+        </main>
+        {renderFab()}
+      </div>
+    );
+  }
+
+  if (showTokensModal) {
+    return (
+      <div className="shell">
+        <main className="content">
+          <div className="compact-back-row">
+            <button
+              type="button"
+              className="back-inline"
+              onClick={() => setShowTokensModal(false)}
+            >
+              ← 返回
+            </button>
+            <h1 className="inline-page-title">API Token 管理</h1>
+          </div>
+          <form className="lm-page-card" style={{ gap: "10px", marginBottom: "14px" }} onSubmit={(e) => void handleCreateToken(e)}>
+            <p className="muted small" style={{ margin: 0 }}>
+              供本地 Markdown 同步脚本与外部 AI Agent Skill（obsidian-doc-creator / localmark-qa）使用。
+            </p>
+            <div style={{ display: "flex", gap: "8px" }}>
+              <input
+                className="search-input"
+                type="text"
+                value={newTokenName}
+                onChange={(e) => setNewTokenName(e.target.value)}
+                placeholder="Token 备注名（如 Mac Vault & Agent）"
+              />
+              <button type="submit" className="lm-reader-btn primary" disabled={tokensBusy}>
+                生成 Token
+              </button>
+            </div>
+            {tokensError && <p className="error">{tokensError}</p>}
+            {createdToken && (
+              <div style={{ display: "grid", gap: "6px", padding: "10px", borderRadius: "8px", background: "var(--surface-subtle)" }}>
+                <span className="muted small">请立即复制保存（仅显示一次）：</span>
+                <code style={{ wordBreak: "break-all", fontSize: "12px" }}>{createdToken}</code>
+                <div>
+                  <button
+                    type="button"
+                    className="lm-reader-btn"
+                    onClick={() => void navigator.clipboard?.writeText(createdToken)}
+                  >
+                    复制 Token
+                  </button>
+                </div>
+              </div>
+            )}
+          </form>
+          <div className="page-list">
+            {apiTokens.map((tok) => (
+              <div key={tok.id} className="lm-page-card" style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+                <div>
+                  <strong>{tok.name}</strong>
+                  <div className="muted small">
+                    {tok.tokenPrefix}… · 创建于 {formatDate(tok.createdAt)}
+                    {tok.lastUsedAt ? ` · 最近使用 ${formatDate(tok.lastUsedAt)}` : ""}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="lm-reader-btn danger"
+                  onClick={() => void handleRevokeToken(tok.id)}
+                >
+                  吊销
+                </button>
+              </div>
+            ))}
+          </div>
+        </main>
+        {renderFab()}
+      </div>
+    );
+  }
+
   if (showMyShares) {
     return (
       <div className="shell detail-view">
@@ -977,14 +1569,48 @@ export function App() {
   }
 
   if (selectedId) {
+    const isFullscreenDoc =
+      !shareMode &&
+      detailMeta &&
+      (forceReaderMode ||
+        detailMeta.sourceType === "markdown_doc" ||
+        detailMeta.sourceType === "podcast_transcript" ||
+        detailMeta.sourceType === "video_transcript");
+
+    if (isFullscreenDoc && detailMeta) {
+      return (
+        <>
+          <DocumentReader
+            detail={detailMeta}
+            onBack={closeDocument}
+            onImageClick={setLightboxSrc}
+          />
+          {lightboxSrc && (
+            <div className="lightbox" onClick={() => setLightboxSrc(null)} role="dialog" aria-label="图片预览">
+              <img src={lightboxSrc} alt="放大预览" />
+            </div>
+          )}
+        </>
+      );
+    }
+
     const showArticle = !shareMode && Boolean(detail?.article);
     return (
       <div className="shell detail-view">
         <main className="content detail-content">
           <div className="compact-back-row">
-            <button type="button" className="back-inline" onClick={() => setSelectedId(null)}>
+            <button type="button" className="back-inline" onClick={closeDocument}>
               ← 返回
             </button>
+            {detailMeta && (
+              <button
+                type="button"
+                className="back-inline"
+                onClick={() => setForceReaderMode(true)}
+              >
+                全屏精读与 AI 追问
+              </button>
+            )}
           </div>
 
           {loadingDetail && <p className="muted">加载中...</p>}
@@ -1244,31 +1870,95 @@ export function App() {
   return (
     <div className="shell">
       <main className="content">
+        <div className="list-quick-filters">
+          <div className="quick-filter-row" role="group" aria-label="快速来源筛选">
+            {(
+              [
+                ["", "全部"],
+                ["web", "网页"],
+                ["video_transcript", "视频"],
+                ["podcast_transcript", "播客"],
+                ["markdown_ai", "本地 AI 稿"],
+                ["markdown_handwritten", "手写稿"],
+              ] as const
+            ).map(([val, label]) => (
+              <button
+                key={val || "all"}
+                type="button"
+                className={`lm-chip compact${sourceFilter === val ? " active" : ""}`}
+                onClick={() => setSourceFilter(val)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <div className="quick-filter-row" role="group" aria-label="快速 AI 追问筛选">
+            {(
+              [
+                ["", "全部状态"],
+                ["open", "待 AI 回复"],
+                ["pending_review", "待我验收"],
+                ["resolved", "已解决"],
+              ] as const
+            ).map(([val, label]) => (
+              <button
+                key={val || "all"}
+                type="button"
+                className={`lm-chip compact${threadStatusFilter === val ? " active" : ""}`}
+                onClick={() => setThreadStatusFilter(val)}
+              >
+                <span>{label}</span>
+                {val && (facets?.threadStatuses?.[val] ?? 0) > 0 && (
+                  <span className="lm-chip-count">{facets?.threadStatuses?.[val]}</span>
+                )}
+              </button>
+            ))}
+          </div>
+        </div>
         <div className="list-status">
           <span className="muted small">
-            {loadingList && pages.length === 0 ? "正在加载..." : `${total} 个网页`}
+            {loadingList && pages.length === 0 ? "正在加载..." : `${total} 篇内容`}
           </span>
-          {totalActiveCriteria > 0 && (
-            <div className="list-active-filters">
-              <button
-                type="button"
-                className="lm-text-action"
-                onClick={() => setFabView("filters")}
-              >
-                已筛选 {totalActiveCriteria} 项
-              </button>
-              <button
-                type="button"
-                className="lm-text-action"
-                onClick={() => {
-                  setQuery("");
-                  clearAllFilters();
-                }}
-              >
-                清空
-              </button>
-            </div>
-          )}
+          <div className="list-active-filters">
+            <button
+              type="button"
+              className="lm-text-action"
+              onClick={() => {
+                setShowPodcastModal(true);
+                setPodcastError("");
+              }}
+            >
+              + 导入播客
+            </button>
+            <button
+              type="button"
+              className="lm-text-action"
+              onClick={() => void openTokensModal()}
+            >
+              API Token
+            </button>
+            {totalActiveCriteria > 0 && (
+              <>
+                <button
+                  type="button"
+                  className="lm-text-action"
+                  onClick={() => setFabView("filters")}
+                >
+                  已筛选 {totalActiveCriteria} 项
+                </button>
+                <button
+                  type="button"
+                  className="lm-text-action"
+                  onClick={() => {
+                    setQuery("");
+                    clearAllFilters();
+                  }}
+                >
+                  清空
+                </button>
+              </>
+            )}
+          </div>
         </div>
         {listError && <p className="error">{listError}</p>}
         <div className="page-list">
@@ -1276,18 +1966,30 @@ export function App() {
             const annCount = p.annotationCount ?? 0;
             const vidCount = p.videoMarkCount ?? 0;
             const noteCount = p.noteCount ?? 0;
-            const hasStats = annCount > 0 || vidCount > 0;
+            const openThreads = p.openThreadCount ?? 0;
+            const reviewThreads = p.pendingReviewThreadCount ?? 0;
+            const hasStats = annCount > 0 || vidCount > 0 || openThreads > 0 || reviewThreads > 0;
+            const sourceTag =
+              p.sourceType === "markdown_doc"
+                ? p.docOrigin === "handwritten"
+                  ? "手写稿"
+                  : "AI 稿"
+                : p.sourceType === "podcast_transcript"
+                  ? "播客"
+                  : p.sourceType === "video_transcript"
+                    ? "视频"
+                    : "";
             return (
               <article
                 key={p.pageId}
                 className="lm-page-card"
                 role="button"
                 tabIndex={0}
-                onClick={() => setSelectedId(p.pageId)}
+                onClick={() => openDocument(p.pageId, Boolean(p.sourceType && p.sourceType !== "web"))}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" || e.key === " ") {
                     e.preventDefault();
-                    setSelectedId(p.pageId);
+                    openDocument(p.pageId, Boolean(p.sourceType && p.sourceType !== "web"));
                   }
                 }}
               >
@@ -1295,6 +1997,7 @@ export function App() {
                 <div className="lm-card-head">
                   <SiteBadge url={p.url} favicon={p.favicon} />
                   <h2 className="lm-card-title">{p.title || "未命名网页"}</h2>
+                  {sourceTag && <span className="lm-source-pill">{sourceTag}</span>}
                 </div>
 
                 <div className="lm-card-meta">
@@ -1342,6 +2045,18 @@ export function App() {
                         <span className="stat-mint">
                           <strong>{noteCount}</strong>
                           <span>批注</span>
+                        </span>
+                      )}
+                      {openThreads > 0 && (
+                        <span className="stat-warm">
+                          <strong>{openThreads}</strong>
+                          <span>待 AI 答</span>
+                        </span>
+                      )}
+                      {reviewThreads > 0 && (
+                        <span className="stat-mint">
+                          <strong>{reviewThreads}</strong>
+                          <span>待验收</span>
                         </span>
                       )}
                     </div>
