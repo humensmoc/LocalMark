@@ -33,6 +33,15 @@ class Settings:
     asr_threads: int = 2
     asr_yt_dlp_bin: str = "yt-dlp"
     asr_ffmpeg_bin: str = "ffmpeg"
+    podcast_asr_provider: str = "auto"  # auto | volcengine | dashscope | local
+    volcengine_asr_app_key: str = ""
+    volcengine_asr_access_key: str = ""
+    volcengine_asr_resource_id: str = "volc.bigasr.auc"
+    dashscope_api_key: str = ""
+    dashscope_asr_model: str = "paraformer-v2"
+    deepseek_api_key: str = ""
+    deepseek_model: str = "deepseek-chat"
+    deepseek_base_url: str = "https://api.deepseek.com"
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -70,4 +79,17 @@ class Settings:
             asr_threads=int(os.environ.get("LOCALMARK_ASR_THREADS", "2")),
             asr_yt_dlp_bin=os.environ.get("LOCALMARK_ASR_YTDLP_BIN", "yt-dlp"),
             asr_ffmpeg_bin=os.environ.get("LOCALMARK_ASR_FFMPEG_BIN", "ffmpeg"),
+            podcast_asr_provider=os.environ.get("LOCALMARK_PODCAST_ASR_PROVIDER", "auto").strip().lower(),
+            volcengine_asr_app_key=os.environ.get("LOCALMARK_VOLCENGINE_ASR_APP_KEY", "").strip(),
+            volcengine_asr_access_key=os.environ.get("LOCALMARK_VOLCENGINE_ASR_ACCESS_KEY", "").strip(),
+            volcengine_asr_resource_id=os.environ.get(
+                "LOCALMARK_VOLCENGINE_ASR_RESOURCE_ID", "volc.bigasr.auc"
+            ).strip(),
+            dashscope_api_key=os.environ.get("LOCALMARK_DASHSCOPE_API_KEY", "").strip(),
+            dashscope_asr_model=os.environ.get("LOCALMARK_DASHSCOPE_ASR_MODEL", "paraformer-v2").strip(),
+            deepseek_api_key=os.environ.get("LOCALMARK_DEEPSEEK_API_KEY", "").strip(),
+            deepseek_model=os.environ.get("LOCALMARK_DEEPSEEK_MODEL", "deepseek-chat").strip(),
+            deepseek_base_url=os.environ.get(
+                "LOCALMARK_DEEPSEEK_BASE_URL", "https://api.deepseek.com"
+            ).strip(),
         )

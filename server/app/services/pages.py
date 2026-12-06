@@ -14,7 +14,9 @@ from app.security import validate_page_id
 from app.services.auth import ServiceError
 
 
-def serialize_page_summary(rec: PageRecord) -> dict[str, Any]:
+def serialize_page_summary(
+    rec: PageRecord, thread_counts: dict[str, int] | None = None
+) -> dict[str, Any]:
     data = rec.data if isinstance(rec.data, dict) else {}
     annotations = data.get("annotations") if isinstance(data.get("annotations"), list) else []
     video_marks = data.get("videoMarks") if isinstance(data.get("videoMarks"), list) else []
@@ -24,16 +26,23 @@ def serialize_page_summary(rec: PageRecord) -> dict[str, Any]:
         if isinstance(m, dict) and isinstance(m.get("note"), str) and m["note"].strip()
     )
     article = data.get("article")
+    counts = thread_counts or {}
     summary: dict[str, Any] = {
         "pageId": rec.page_id,
         "title": rec.title,
         "url": rec.url,
         "categoryId": rec.category_id,
         "tags": rec.tags,
+        "sourceType": rec.source_type,
+        "docOrigin": rec.doc_origin,
+        "sourcePath": rec.source_path,
         "annotationCount": len(annotations),
         "videoMarkCount": len(video_marks),
         "noteCount": note_count,
-        "hasArticle": bool(isinstance(article, dict) and article.get("markdown")),
+        "hasArticle": bool(rec.markdown_body or (isinstance(article, dict) and article.get("markdown"))),
+        "openThreadCount": int(counts.get("open", 0)),
+        "pendingReviewThreadCount": int(counts.get("pending_review", 0)),
+        "resolvedThreadCount": int(counts.get("resolved", 0)),
         "revision": rec.revision,
         "syncSeq": rec.sync_seq,
         "createdAt": rec.created_at,
@@ -56,6 +65,11 @@ def serialize_page_detail(rec: PageRecord) -> dict[str, Any]:
         "url": rec.url,
         "categoryId": rec.category_id,
         "tags": rec.tags,
+        "sourceType": rec.source_type,
+        "docOrigin": rec.doc_origin,
+        "sourcePath": rec.source_path,
+        "contentSha256": rec.content_sha256,
+        "markdownBody": rec.markdown_body,
         "data": rec.data,
         "revision": rec.revision,
         "syncSeq": rec.sync_seq,
@@ -79,6 +93,9 @@ class PageService:
         tag_id: str | None = None,
         tag_ids: list[str] | None = None,
         ratings: list[str] | None = None,
+        source_type: str | None = None,
+        doc_origin: str | None = None,
+        thread_status: str | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> dict[str, Any]:
@@ -92,6 +109,9 @@ class PageService:
             tag_id=None,
             tag_ids=merged_tags or None,
             ratings=ratings or None,
+            source_type=source_type or None,
+            doc_origin=doc_origin or None,
+            thread_status=thread_status or None,
             limit=safe_limit,
             offset=safe_offset,
         )
@@ -101,9 +121,15 @@ class PageService:
             category_id=category_id,
             tag_ids=merged_tags or None,
             ratings=ratings or None,
+            source_type=source_type or None,
+            doc_origin=doc_origin or None,
+            thread_status=thread_status or None,
+        )
+        thread_counts_map = self.pages.get_thread_counts_for_pages(
+            user_id, [r.page_id for r in records]
         )
         return {
-            "pages": [serialize_page_summary(r) for r in records],
+            "pages": [serialize_page_summary(r, thread_counts_map.get(r.page_id)) for r in records],
             "total": total,
             "limit": safe_limit,
             "offset": safe_offset,

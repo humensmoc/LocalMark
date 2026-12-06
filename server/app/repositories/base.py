@@ -27,6 +27,18 @@ class SessionRecord:
 
 
 @dataclass(frozen=True)
+class ApiTokenRecord:
+    id: str
+    user_id: int
+    name: str
+    token_prefix: str
+    created_at: int
+    last_used_at: int | None
+    expires_at: int | None
+    revoked_at: int | None
+
+
+@dataclass(frozen=True)
 class PageRecord:
     user_id: int
     page_id: str
@@ -40,6 +52,43 @@ class PageRecord:
     created_at: int
     updated_at: int
     deleted_at: int | None
+    source_type: str = "web"
+    doc_origin: str = ""
+    source_path: str = ""
+    content_sha256: str = ""
+    markdown_body: str = ""
+
+
+@dataclass(frozen=True)
+class ReplyRecord:
+    id: str
+    thread_id: str
+    parent_reply_id: str | None
+    role: str
+    body_markdown: str
+    model_name: str
+    created_at: int
+
+
+@dataclass(frozen=True)
+class ThreadRecord:
+    id: str
+    user_id: int
+    page_id: str
+    annotation_id: str
+    quote_text: str
+    heading_context: str
+    color: str
+    question: str
+    need_ai: bool
+    status: str
+    created_at: int
+    updated_at: int
+    page_title: str = ""
+    page_url: str = ""
+    page_source_type: str = "web"
+    page_source_path: str = ""
+    replies: tuple[ReplyRecord, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -121,6 +170,21 @@ class SessionRepository(Protocol):
     def delete_user_session(self, user_id: int, session_id: str) -> bool: ...
 
 
+class ApiTokenRepository(Protocol):
+    def create_token(
+        self,
+        token_id: str,
+        user_id: int,
+        name: str,
+        token_hash: str,
+        token_prefix: str,
+        expires_at: int | None,
+    ) -> ApiTokenRecord: ...
+    def get_valid_by_token_hash(self, token_hash: str, now: int) -> ApiTokenRecord | None: ...
+    def list_user_tokens(self, user_id: int) -> list[ApiTokenRecord]: ...
+    def revoke_user_token(self, user_id: int, token_id: str) -> bool: ...
+
+
 class PageRepository(Protocol):
     def list_pages(
         self,
@@ -131,6 +195,9 @@ class PageRepository(Protocol):
         tag_id: str | None = None,
         tag_ids: list[str] | None = None,
         ratings: list[str] | None = None,
+        source_type: str | None = None,
+        doc_origin: str | None = None,
+        thread_status: str | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> tuple[list[PageRecord], int]: ...
@@ -142,6 +209,9 @@ class PageRepository(Protocol):
         category_id: str | None = None,
         tag_ids: list[str] | None = None,
         ratings: list[str] | None = None,
+        source_type: str | None = None,
+        doc_origin: str | None = None,
+        thread_status: str | None = None,
     ) -> dict[str, dict[str, int]]: ...
     def get_page(self, user_id: int, page_id: str, *, include_deleted: bool = False) -> PageRecord | None: ...
     def create_page(self, user_id: int, page_id: str, data: dict[str, Any]) -> PageRecord: ...
@@ -154,6 +224,76 @@ class PageRepository(Protocol):
     def list_changes(
         self, user_id: int, since_seq: int, limit: int = 200
     ) -> tuple[list[PageRecord], int, bool, int]: ...
+    def get_hashes_by_source_paths(self, user_id: int, source_paths: list[str]) -> dict[str, tuple[str, str]]: ...
+    def upsert_markdown_doc(
+        self,
+        user_id: int,
+        *,
+        page_id: str,
+        title: str,
+        url: str,
+        source_type: str,
+        doc_origin: str,
+        source_path: str,
+        content_sha256: str,
+        markdown_body: str,
+        category_id: str,
+        tags: list[str],
+        extra_meta: dict[str, Any] | None = None,
+        force: bool = False,
+    ) -> tuple[PageRecord, str]: ...
+    def get_thread_counts_for_pages(
+        self, user_id: int, page_ids: list[str]
+    ) -> dict[str, dict[str, int]]: ...
+
+
+class ThreadRepository(Protocol):
+    def create_thread(
+        self,
+        *,
+        thread_id: str,
+        user_id: int,
+        page_id: str,
+        annotation_id: str,
+        quote_text: str,
+        heading_context: str,
+        color: str,
+        question: str,
+        need_ai: bool,
+        status: str,
+    ) -> ThreadRecord: ...
+    def get_thread(self, user_id: int, thread_id: str) -> ThreadRecord | None: ...
+    def list_threads(
+        self,
+        user_id: int,
+        *,
+        status: str | None = None,
+        page_id: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[list[ThreadRecord], int]: ...
+    def add_reply(
+        self,
+        *,
+        user_id: int,
+        thread_id: str,
+        reply_id: str,
+        role: str,
+        body_markdown: str,
+        model_name: str = "",
+        parent_reply_id: str | None = None,
+    ) -> tuple[ThreadRecord, ReplyRecord]: ...
+    def update_thread(
+        self,
+        user_id: int,
+        thread_id: str,
+        *,
+        status: str | None = None,
+        question: str | None = None,
+        color: str | None = None,
+        need_ai: bool | None = None,
+    ) -> ThreadRecord: ...
+    def delete_thread(self, user_id: int, thread_id: str) -> bool: ...
 
 
 class TaxonomyRepository(Protocol):

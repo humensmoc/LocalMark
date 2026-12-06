@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Request, Response
 
-from app.models import LoginRequest, RegisterRequest
+from app.models import ApiTokenCreateRequest, LoginRequest, RegisterRequest
 from app.routes.deps import extract_raw_token, get_auth_context, get_client_ip
 from app.services.auth import AuthContext
 
@@ -119,4 +119,51 @@ def revoke_session(
     ctx: AuthContext = Depends(get_auth_context),
 ) -> dict:
     request.app.state.auth_service.revoke_session(ctx.user.id, session_id)
+    return {"ok": True}
+
+
+@router.get("/api/me/tokens")
+def list_api_tokens(request: Request, ctx: AuthContext = Depends(get_auth_context)) -> dict:
+    tokens = request.app.state.auth_service.list_api_tokens(ctx.user.id)
+    return {
+        "tokens": [
+            {
+                "id": t.id,
+                "name": t.name,
+                "tokenPrefix": t.token_prefix,
+                "createdAt": t.created_at,
+                "lastUsedAt": t.last_used_at,
+                "expiresAt": t.expires_at,
+            }
+            for t in tokens
+        ]
+    }
+
+
+@router.post("/api/me/tokens", status_code=201)
+def create_api_token(
+    body: ApiTokenCreateRequest,
+    request: Request,
+    ctx: AuthContext = Depends(get_auth_context),
+) -> dict:
+    rec, raw_token = request.app.state.auth_service.create_api_token(
+        ctx.user.id, body.name, body.expiresInDays
+    )
+    return {
+        "id": rec.id,
+        "name": rec.name,
+        "tokenPrefix": rec.token_prefix,
+        "token": raw_token,
+        "createdAt": rec.created_at,
+        "expiresAt": rec.expires_at,
+    }
+
+
+@router.delete("/api/me/tokens/{token_id}")
+def revoke_api_token(
+    token_id: str,
+    request: Request,
+    ctx: AuthContext = Depends(get_auth_context),
+) -> dict:
+    request.app.state.auth_service.revoke_api_token(ctx.user.id, token_id)
     return {"ok": True}

@@ -307,6 +307,37 @@ class AsrService:
                 continue
         raise RuntimeError(f"B 站音频流下载失败：{last_err}")
 
+    def transcribe_url(
+        self, url: str, on_stage: Callable[[str], None]
+    ) -> tuple[list[dict[str, Any]], float]:
+        if self._runner is not None:
+            return self._runner(url, on_stage)
+        return self._run_sensevoice_pipeline(url, on_stage)
+
+    def _download_direct_audio_url(
+        self, url: str, tmpdir: Path, on_stage: Callable[[str], None]
+    ) -> Path | None:
+        parsed = urlparse(url)
+        ext = Path(parsed.path).suffix.lower()
+        if ext not in {".mp3", ".m4a", ".wav", ".aac", ".ogg", ".flac", ".opus"}:
+            return None
+        on_stage("正在直连下载播客音频文件…")
+        target = tmpdir / f"audio{ext}"
+        req = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": (
+                    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
+                ),
+            },
+        )
+        with urllib.request.urlopen(req, timeout=300) as resp, target.open("wb") as fp:
+            shutil.copyfileobj(resp, fp, length=1024 * 256)
+        if target.stat().st_size == 0:
+            raise RuntimeError("下载的音频文件为空")
+        return target
+
     def _run_sensevoice_pipeline(
         self, url: str, on_stage: Callable[[str], None]
     ) -> tuple[list[dict[str, Any]], float]:
@@ -326,10 +357,12 @@ class AsrService:
         try:
             audio_file: Path | None = None
             bili_err: Exception | None = None
-            try:
-                audio_file = self._download_bilibili_audio_direct(url, tmpdir, on_stage)
-            except Exception as exc:
-                bili_err = exc
+            audio_file = self._download_direct_audio_url(url, tmpdir, on_stage)
+            if audio_file is None:
+                try:
+                    audio_file = self._download_bilibili_audio_direct(url, tmpdir, on_stage)
+                except Exception as exc:
+                    bili_err = exc
 
             if audio_file is None:
                 if not shutil.which(yt_dlp):

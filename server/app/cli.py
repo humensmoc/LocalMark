@@ -7,7 +7,7 @@ from pathlib import Path
 
 from app.config import Settings
 from app.db import init_sqlite_db
-from app.repositories import SqliteSessionRepository, SqliteUserRepository
+from app.repositories import SqliteApiTokenRepository, SqliteSessionRepository, SqliteUserRepository
 from app.security import SlidingWindowRateLimiter
 from app.services.auth import AuthService, ServiceError
 
@@ -26,7 +26,8 @@ def _build_auth_service(db_path: Path | None) -> tuple[AuthService, SqliteUserRe
     init_sqlite_db(cfg.db_path)
     user_repo = SqliteUserRepository(cfg.db_path)
     session_repo = SqliteSessionRepository(cfg.db_path)
-    return AuthService(cfg, user_repo, session_repo, SlidingWindowRateLimiter()), user_repo
+    token_repo = SqliteApiTokenRepository(cfg.db_path)
+    return AuthService(cfg, user_repo, session_repo, SlidingWindowRateLimiter(), token_repo), user_repo
 
 
 def _prompt_password(confirm: bool = True) -> str:
@@ -54,6 +55,18 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("list-users", help="列出所有用户")
 
+    p_tok_create = sub.add_parser("create-token", help="为用户创建 Personal API Token")
+    p_tok_create.add_argument("--email", required=True, help="用户邮箱")
+    p_tok_create.add_argument("--name", default="CLI API Token", help="Token 备注名")
+    p_tok_create.add_argument("--days", type=int, default=None, help="有效期天数（默认永不过期）")
+
+    p_tok_list = sub.add_parser("list-tokens", help="列出用户的 API Token")
+    p_tok_list.add_argument("--email", required=True, help="用户邮箱")
+
+    p_tok_revoke = sub.add_parser("revoke-token", help="吊销指定 API Token")
+    p_tok_revoke.add_argument("--email", required=True, help="用户邮箱")
+    p_tok_revoke.add_argument("--token-id", required=True, help="Token ID")
+
     args = parser.parse_args(argv)
     auth_service, user_repo = _build_auth_service(args.db_path)
 
@@ -72,6 +85,29 @@ def main(argv: list[str] | None = None) -> int:
             users = user_repo.list_users()
             for u in users:
                 print(f"id={u.id}\temail={u.email}\tdisplay_name={u.display_name!r}\tcreated_at={u.created_at}")
+            return 0
+        if args.command == "create-token":
+            user = user_repo.get_by_email(args.email.strip().lower())
+            if user is None:
+                raise ServiceError(404, "用户不存在")
+            rec, raw = auth_service.create_api_token(user.id, args.name, args.days)
+            print(f"id={rec.id}\tname={rec.name!r}\ttoken={raw}")
+            return 0
+        if args.command == "list-tokens":
+            user = user_repo.get_by_email(args.email.strip().lower())
+            if user is None:
+                raise ServiceError(404, "用户不存在")
+            for tok in auth_service.list_api_tokens(user.id):
+                print(
+                    f"id={tok.id}\tprefix={tok.token_prefix}\tname={tok.name!r}\tcreated_at={tok.created_at}\tlast_used_at={tok.last_used_at}"
+                )
+            return 0
+        if args.command == "revoke-token":
+            user = user_repo.get_by_email(args.email.strip().lower())
+            if user is None:
+                raise ServiceError(404, "用户不存在")
+            auth_service.revoke_api_token(user.id, args.token_id)
+            print(f"已吊销 Token: {args.token_id}")
             return 0
     except ServiceError as exc:
         print(f"错误 ({exc.status_code}): {exc.message}", file=sys.stderr)

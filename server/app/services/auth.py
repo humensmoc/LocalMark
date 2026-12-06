@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from app.config import Settings
 from app.repositories import (
     AlreadyExistsError,
+    ApiTokenRecord,
+    ApiTokenRepository,
     NotFoundError,
     SessionRecord,
     SessionRepository,
@@ -46,11 +48,13 @@ class AuthService:
         users: UserRepository,
         sessions: SessionRepository,
         rate_limiter: SlidingWindowRateLimiter,
+        api_tokens: ApiTokenRepository | None = None,
     ) -> None:
         self.settings = settings
         self.users = users
         self.sessions = sessions
         self.rate_limiter = rate_limiter
+        self.api_tokens = api_tokens
 
     def create_user_direct(self, email: str, password: str, display_name: str = "") -> UserRecord:
         try:
@@ -136,6 +140,23 @@ class AuthService:
         if not raw_token:
             raise ServiceError(401, "请先登录")
         ts = now_ts()
+        if raw_token.startswith("lm_pat_") and self.api_tokens is not None:
+            tok = self.api_tokens.get_valid_by_token_hash(hash_token(raw_token), now=ts)
+            if tok is None:
+                raise ServiceError(401, "API Token 无效或已失效")
+            user = self.users.get_by_id(tok.user_id)
+            if user is None:
+                raise ServiceError(401, "用户不存在")
+            synthetic_session = SessionRecord(
+                id=f"pat:{tok.id}",
+                user_id=tok.user_id,
+                client_type="api_token",
+                device_desc=tok.name or "Personal API Token",
+                created_at=tok.created_at,
+                last_used_at=tok.last_used_at or ts,
+                expires_at=tok.expires_at or (ts + 3650 * 86400),
+            )
+            return AuthContext(user=user, session=synthetic_session, raw_token=raw_token)
         slide_to = ts + self.settings.session_days * 86400
         session = self.sessions.get_valid_session_by_token_hash(
             hash_token(raw_token), now=ts, slide_to=slide_to
@@ -146,6 +167,37 @@ class AuthService:
         if user is None:
             raise ServiceError(401, "用户不存在")
         return AuthContext(user=user, session=session, raw_token=raw_token)
+
+    def create_api_token(
+        self, user_id: int, name: str, expires_in_days: int | None = None
+    ) -> tuple[ApiTokenRecord, str]:
+        if self.api_tokens is None:
+            raise ServiceError(500, "未启用 API Token 存储")
+        clean_name = name.strip()[:120] or "API Token"
+        raw_token = f"lm_pat_{generate_token(32)}"
+        token_id = uuid.uuid4().hex
+        expires_at = now_ts() + expires_in_days * 86400 if expires_in_days else None
+        record = self.api_tokens.create_token(
+            token_id=token_id,
+            user_id=user_id,
+            name=clean_name,
+            token_hash=hash_token(raw_token),
+            token_prefix=raw_token[:15],
+            expires_at=expires_at,
+        )
+        return record, raw_token
+
+    def list_api_tokens(self, user_id: int) -> list[ApiTokenRecord]:
+        if self.api_tokens is None:
+            return []
+        return self.api_tokens.list_user_tokens(user_id)
+
+    def revoke_api_token(self, user_id: int, token_id: str) -> None:
+        if self.api_tokens is None:
+            raise ServiceError(404, "API Token 不存在")
+        revoked = self.api_tokens.revoke_user_token(user_id, token_id)
+        if not revoked:
+            raise ServiceError(404, "API Token 不存在")
 
     def logout(self, raw_token: str | None) -> None:
         if raw_token:
