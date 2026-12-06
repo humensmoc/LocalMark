@@ -1,11 +1,12 @@
 {
   "name": "local-web-clipper",
-  "version": "0.3.75",
+  "version": "0.3.77",
   "private": true,
   "type": "module",
   "scripts": {
     "build": "tsc --noEmit && node scripts/build.mjs",
     "build:web": "node scripts/build-web.mjs",
+    "sync-markdown": "node scripts/sync-markdown.mjs",
     "test": "vitest run",
     "test:browser": "node tests/native-sidepanel-browser.mjs",
     "test:dashboard": "node tests/dashboard-browser.mjs",

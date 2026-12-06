@@ -6,11 +6,14 @@ import {
   DEFAULT_CATEGORIES,
   emptyLibrary,
   compareMarks,
+  inferPageSourceType,
+  resolvePageOpenUrl,
   type Color,
   type Library,
   type Mark,
   type Page,
 } from "./model";
+import { CLOUD_AUTH_STORAGE_KEY, DEFAULT_CLOUD_SERVER } from "./cloud-store";
 import { request, type Request } from "./protocol";
 import { TagBrowser, type TagFilter } from "./TagBrowser";
 import { TagFilters, matchesTagFilter } from "./TagFilters";
@@ -157,13 +160,32 @@ function Dashboard() {
   const tags = [...new Set([...(lib.taxonomy?.tags.map(x => x.name) ?? []), ...tagCounts.keys()])].sort(
     (a, b) => tagCounts.get(b)! - tagCounts.get(a)! || a.localeCompare(b),
   );
+  const [cloudServerUrl, setCloudServerUrl] = useState(DEFAULT_CLOUD_SERVER);
+  const [sourceFilter, setSourceFilter] = useState<
+    "" | "web" | "video_transcript" | "podcast_transcript" | "markdown_ai" | "markdown_handwritten"
+  >("");
+  useEffect(() => {
+    void chrome.storage?.local?.get(CLOUD_AUTH_STORAGE_KEY).then((bag) => {
+      const auth = bag?.[CLOUD_AUTH_STORAGE_KEY] as { serverUrl?: string } | undefined;
+      if (auth?.serverUrl) setCloudServerUrl(auth.serverUrl);
+    }).catch(() => {});
+  }, []);
   const needle = query.trim().toLocaleLowerCase();
+  const matchesSource = (p: Page) => {
+    if (!sourceFilter) return true;
+    const st = inferPageSourceType(p);
+    if (sourceFilter === "markdown_ai") return st === "markdown_doc" && (p.docOrigin || "ai_generated") === "ai_generated";
+    if (sourceFilter === "markdown_handwritten") return st === "markdown_doc" && p.docOrigin === "handwritten";
+    return st === sourceFilter;
+  };
   const matches = (p: Page) =>
+    matchesSource(p) &&
     [
       p.title,
       p.url,
       p.category,
       p.comment ?? "",
+      p.sourcePath ?? "",
       ...p.tags,
       ...p.annotations.flatMap((m) => [m.text, m.note]),
       ...(p.videoMarks ?? []).flatMap((m) => [m.text, m.note]),
@@ -221,6 +243,31 @@ function Dashboard() {
           aria-label={view === "pages" ? "搜索文章" : `搜索${viewInfo.label}`}
           placeholder={catalogKind ? "搜索名称或说明…" : "搜索标题、标签、评论或摘录…"}
           value={query} onChange={(e) => setQuery(e.target.value)} />
+        {view === "pages" && (
+          <select
+            className="dashboard-source-select"
+            aria-label="按来源类型筛选"
+            value={sourceFilter}
+            onChange={(e) =>
+              setSourceFilter(
+                e.target.value as
+                  | ""
+                  | "web"
+                  | "video_transcript"
+                  | "podcast_transcript"
+                  | "markdown_ai"
+                  | "markdown_handwritten",
+              )
+            }
+          >
+            <option value="">全部来源</option>
+            <option value="web">网页</option>
+            <option value="video_transcript">视频</option>
+            <option value="podcast_transcript">播客</option>
+            <option value="markdown_ai">本地 AI 稿</option>
+            <option value="markdown_handwritten">本地手写稿</option>
+          </select>
+        )}
         <div className="dashboard-actions">
           <MetadataImport onImported={result => {
             setLib(result.library);
@@ -278,7 +325,13 @@ function Dashboard() {
             compactCards
             showRatingFilter
             filterDivider={layout.filterDivider}
-            open={(p) => setSelectedId(p.id)}
+            open={(p) => {
+              const st = inferPageSourceType(p);
+              if (st !== "web" && cloudServerUrl) {
+                void request({ type: "open", url: resolvePageOpenUrl(p, cloudServerUrl) }).catch(() => {});
+              }
+              setSelectedId(p.id);
+            }}
           />
         </section> : <section className="dashboard-browser library-browser" aria-label={`${viewInfo.label}列表`}>
           <aside className="library-rail">{navigation}{sidebarFooter}</aside>

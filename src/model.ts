@@ -114,6 +114,14 @@ export const ArticleSnapshotSchema = z.object({
   annotationCount: z.number().int().nonnegative().optional(),
 });
 export type ArticleSnapshot = z.infer<typeof ArticleSnapshotSchema>;
+export const SourceTypeSchema = z.enum([
+  "web",
+  "video_transcript",
+  "podcast_transcript",
+  "markdown_doc",
+]);
+export type SourceType = z.infer<typeof SourceTypeSchema>;
+
 export const PageSchema = z
   .object({
     schemaVersion: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(5)]),
@@ -161,6 +169,10 @@ export const PageSchema = z
       )
       .optional(),
     article: ArticleSnapshotSchema.optional(),
+    sourceType: SourceTypeSchema.optional(),
+    docOrigin: z.string().max(64).optional(),
+    sourcePath: z.string().max(1000).optional(),
+    audioUrl: z.string().max(2000).optional(),
   })
   .refine(p => p.schemaVersion === 1 || (!!p.categoryId && Array.isArray(p.tagIds) && new Set(p.tagIds).size === p.tagIds.length), "网页必须包含有效的分类 ID 和不重复的标签 ID")
   .refine(p => p.schemaVersion >= 3 || p.annotations.every(m => m.anchor.kind !== "element"), "元素标注需要 v3 元数据，请升级插件")
@@ -178,6 +190,40 @@ export const PageSchema = z
   }));
 export type Anchor = z.infer<typeof TextAnchorSchema>;
 export type MarkAnchor = z.infer<typeof AnchorSchema>;
+
+export function inferPageSourceType(
+  page: Pick<Page, "url" | "sourceType" | "videoMarks" | "article">,
+): SourceType {
+  if (page.sourceType) return page.sourceType;
+  if (page.url.startsWith("https://localmark.local/")) return "markdown_doc";
+  const lower = page.url.toLowerCase();
+  if (lower.includes("xiaoyuzhoufm.com/episode/")) return "podcast_transcript";
+  if (
+    (page.videoMarks && page.videoMarks.length > 0) ||
+    (page.article?.markdown &&
+      (lower.includes("bilibili.com/video") ||
+        lower.includes("youtube.com/watch") ||
+        lower.includes("youtu.be/") ||
+        lower.includes("gdcvault.com/")))
+  ) {
+    return "video_transcript";
+  }
+  return "web";
+}
+
+export function resolvePageOpenUrl(
+  page: Pick<Page, "id" | "url" | "sourceType" | "videoMarks" | "article">,
+  cloudServerUrl?: string,
+): string {
+  const sourceType = inferPageSourceType(page);
+  if (sourceType !== "web") {
+    const base = (cloudServerUrl || "").trim().replace(/\/+$/, "");
+    if (base) {
+      return `${base}/doc/${encodeURIComponent(page.id)}`;
+    }
+  }
+  return page.url;
+}
 export type Mark = z.infer<typeof MarkSchema>;
 export type Page = z.infer<typeof PageSchema>;
 export type Issue = {

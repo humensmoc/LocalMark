@@ -8,11 +8,13 @@ import {
   emptyLibrary,
   textLink,
   compareMarks,
+  resolvePageOpenUrl,
   type Library,
   type Mark,
   type Page,
   type VideoMark,
 } from "./model";
+import { CLOUD_AUTH_STORAGE_KEY, DEFAULT_CLOUD_SERVER } from "./cloud-store";
 import { videoTarget, subtitleTime } from "./video-transcript";
 import { videoMarkLink, videoPageUrl } from "./video-marks";
 import { SavedImage, ScreenshotGallery } from "./ScreenshotImage";
@@ -56,7 +58,18 @@ function App({ windowId, initial }: { windowId: number; initial: Drafts }) {
     [commentDrafts, setCommentDrafts] = useState(initial.comments),
     [titleDrafts, setTitleDrafts] = useState(initial.titles),
     [articleBusy, setArticleBusy] = useState(false),
-    [toast, setToast] = useState("");
+    [toast, setToast] = useState(""),
+    [cloudServerUrl, setCloudServerUrl] = useState(DEFAULT_CLOUD_SERVER);
+  useEffect(() => {
+    void chrome.storage?.local?.get(CLOUD_AUTH_STORAGE_KEY).then((bag) => {
+      const auth = bag?.[CLOUD_AUTH_STORAGE_KEY] as { serverUrl?: string } | undefined;
+      if (auth?.serverUrl) setCloudServerUrl(auth.serverUrl);
+    }).catch(() => {});
+  }, []);
+  const openPageEntry = (target: Page) =>
+    request({ type: "open", url: resolvePageOpenUrl(target, cloudServerUrl) }).catch((e) =>
+      tell(String(e)),
+    );
   const rawUrl = page?.url ?? "";
   const url = rawUrl && videoTarget(rawUrl) ? videoPageUrl(videoTarget(rawUrl)!) : rawUrl;
   useEffect(() => {
@@ -518,7 +531,7 @@ function App({ windowId, initial }: { windowId: number; initial: Drafts }) {
               {pages
                 .filter((p) => matches(p))
                 .map((p) => (
-                  <PageCard page={p} key={p.id} open={page => void request({ type: "open", url: page.url }).catch(e => tell(String(e)))} />
+                  <PageCard page={p} key={p.id} open={page => void openPageEntry(page)} />
                 ))}
             </>
           )}
@@ -533,11 +546,7 @@ function App({ windowId, initial }: { windowId: number; initial: Drafts }) {
               query={query}
               matches={matches}
               showRatingFilter
-              open={(p) =>
-                void request({ type: "open", url: p.url }).catch((e) =>
-                  tell(String(e)),
-                )
-              }
+              open={(p) => void openPageEntry(p)}
             />
           )}
           {tab === "current" && !page && (
