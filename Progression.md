@@ -4,13 +4,65 @@
 
 ## 阅读说明
 
-- 当前核对版本：**0.3.75**。package、lock 顶层/根包及 public/dist manifest 一致，构建版本为 0.3.75。重新加载扩展并刷新网页后应核对侧栏底部 v0.3.75；本地验证不代表用户当前页面已更新。
+- 当前核对版本：**0.3.77**。package、lock 顶层/根包及 public/dist manifest 一致，构建版本为 0.3.77。重新加载扩展并刷新网页后应核对侧栏底部 v0.3.77；本地验证不代表用户当前页面已更新。
 - 早期使用 `1.0.0`—`1.0.10`，2026-09-17 明确尚未正式发布，纠正为 `0.1.10`，之后使用 `0.x.y`。以下保留真实旧编号，按演进时间倒序，而非按主版本数值排序。
 - 历史依据为 Codex 对话、当前仓库 Git 历史及 [TESTING.md](TESTING.md)。下文“历史验证”仅转述当时记录，本次建档没有重新运行产品测试。对话来源编号见文末。
 - `0.2.9`、`0.2.18` 是可确认的中间构建；`0.2.19` 已交付卡片调整，但翻译功能最终以 `0.2.21` 整合交付。不能把版本递增次数等同于独立发布次数。
 - 每版写明实际改动、验证和限制。无插件功能改动的讨论、文档调整与排查，在当前版本的“会话补充”中按回合追加；待办不计作已实现功能。
 
 ## 0.3 系列：字幕段落阅读与标注交互
+
+### 0.3.77 · 2026-12-07 · 多来源 Markdown 统一存储、全屏精读页（含目录与 AI 追问线程）及小宇宙播客转写接入
+
+- 原因：落实 `doc/多来源Markdown统一存储、全屏阅读与AI追问需求文档.md` 的 P1（后端统一存储 + API Token + 增量同步 CLI）、P2（通用全屏阅读标注页含目录与 AI 追问线程 + 侧边栏/仪表盘导航与来源筛选）及 P3（小宇宙播客音频直链解析与云端 ASR 接入），将本地 Vault 的 `_AI生成/` 及手写 Markdown 文档、小宇宙播客转写稿与现有网页/视频标注统一汇入 LocalMark 服务器并打通外部 Agent 读写闭环。
+- 新增与改动：
+  - **后端数据模型与 API Token 鉴权（`server/app/db.py`、`server/app/config.py`、`server/app/repositories/`、`server/app/services/auth.py`、`server/app/routes/auth.py`、`server/app/cli.py`）**：
+    - `pages` 表扩展 `source_type`、`doc_origin`、`source_path`、`content_sha256`、`markdown_body`（含存量库 `ALTER TABLE` 自动迁移）并将 `markdown_body` 纳入 `pages_fts` 全文检索；
+    - 新增 `api_tokens` 表与 `lm_pat_` 前缀长期 Personal API Token 鉴权，提供 `/api/me/tokens` 接口及 `python -m app.cli create-token / list-tokens / revoke-token` 命令；
+    - 新增 `annotation_threads` 与 `annotation_replies` 表；`/api/pages` 扩展 `source_type`、`doc_origin`、`thread_status` 筛选与 `facets` 计数，卡片摘要补充 `openThreadCount` / `pendingReviewThreadCount` / `resolvedThreadCount`。
+  - **Markdown 同步、AI 追问线程与小宇宙播客接口（`server/app/services/docs_v1.py`、`server/app/routes/docs_v1.py`、`server/app/services/threads_v1.py`、`server/app/routes/threads_v1.py`、`server/app/services/podcast.py`、`server/app/routes/podcasts_v1.py`、`server/app/main.py`）**：
+    - 新增 `PUT /api/v1/docs/markdown`（按规范化 `source_path` 生成确定性 `page_id`，按 `content_sha256` 判重并保留已有标注与追问线程）、`POST /api/v1/docs/markdown/batch-check`、`GET /api/v1/docs/{page_id}/content`；
+    - 新增 `/api/v1/threads` 完整 CRUD 与 `/api/v1/threads/{id}/replies`（`assistant` 回复自动流转至 `pending_review`，`user` 追问流转回 `open`，验收可 `PATCH` 为 `resolved`）；
+    - 新增 `POST /api/v1/podcasts/xiaoyuzhou` 与 `GET /api/v1/podcasts/jobs/{job_id}`，解析 `og:audio` 与 `__NEXT_DATA__` 音频直链，支持火山引擎豆包录音文件识别大模型、阿里云百炼 Paraformer/Fun-ASR 与本地 SenseVoice 兜底，并可衔接 `VideoCleanService` 整理后以 `podcast_transcript` 入库；新增 `/doc/{page_id}` SPA 路由。
+  - **本地增量同步 CLI（`scripts/sync-markdown.mjs`、`package.json`）**：
+    - 新增 `npm run sync-markdown`（`scripts/sync-markdown.mjs`），支持目录白名单（默认 `_AI生成`，可 `--include` 扩展手写目录）、排除系统目录（`对话日志`、`_WebCollection` 等）、YAML frontmatter 解析、`sha256` 增量 `batch-check` 及单文件 `--file` 推送。
+  - **网页端全屏阅读与 AI 追问 UI（`web/src/DocumentReader.tsx`、`web/src/ArticleMarkdown.tsx`、`web/src/api.ts`、`web/src/App.tsx`、`web/src/styles.css`）**：
+    - 新增三栏响应式全屏 `DocumentReader`（左侧可折叠 `H1`–`H4` 目录 TOC 含滚动联动高亮、中间 Markdown 正文与划词选色/批注/「交给 AI 解答」浮窗、右侧标注与多轮 Markdown 追问线程及「确认验收」）；
+    - 列表页与筛选抽屉新增「来源类型」和「AI 追问状态」筛选及 `/doc/{pageId}` 直达路由。
+  - **Chrome 扩展适配（`src/model.ts`、`src/sidepanel.tsx`、`src/dashboard.tsx`）**：
+    - `PageSchema` 兼容扩展 `sourceType`、`docOrigin`、`sourcePath`、`audioUrl`，新增 `inferPageSourceType` / `resolvePageOpenUrl`；侧边栏与仪表盘点击非 `web` 来源条目时直接新标签全屏打开云端 `/doc/{pageId}`，仪表盘补充来源类型下拉筛选。
+  - **测试（`server/tests/test_docs_and_threads.py`、`tests/multi-source-reader.test.ts`）**：覆盖 API Token、Markdown 幂等同步与保留线程、线程状态流转、小宇宙解析与异步入库、TOC 解析、来源路由与同步脚本扫描。
+- 从 `0.3.76` 递增至 `0.3.77`，同步 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json`，重建 `dist` 与 `server/static/`。
+- 验证：服务端 pytest **19 项全部通过**；Vitest **34 个文件、304 项全部通过**；`npm run build` 通过（`dist/manifest.json` 为 `0.3.77`）；`npm run build:web` 通过（产出 `index-CsDu2dj3.js`）。
+- 未完成与未验证：
+  - 真实 Chrome 重载 `v0.3.77` 并实测网页端全屏阅读（含目录）、划词 AI 追问及小宇宙播客导入待用户现场确认；
+  - 批量同步本地全部 479 篇 `_AI生成/` 文档待用户按需执行 `npm run sync-markdown`。
+
+#### 会话补充
+
+- 2026-12-07 · `deploy-web-modals-and-vault-skills`：补充网页端「导入小宇宙播客」与「API Token 管理」界面（`web/src/App.tsx`、重新构建 `server/static/assets/index-CEQKsymL.js`）以及 `scripts/sync-markdown.mjs` 读取 `~/.localmark/config.json` 兜底配置；将最新 `server/app/` 与 `server/static/` 部署至 `liserverlite` 并重启 `localmark-api.service`（`active`，`/api/health` 正常）；为账号 `814103100@qq.com` 生成 Personal API Token 并写入本机 `~/.localmark/config.json`（600 权限）；完成主 Vault P4 Skill 改造——更新 `/Users/ahs/Documents/快捷指令/.agents/skills/obsidian-doc-creator/SKILL.md` 增加保存后自动推送步骤，新增 `/Users/ahs/Documents/快捷指令/.agents/skills/localmark-qa/`（含纯 Python 标准库 CLI `localmark_qa.py`，修复默认 `Python-urllib` UA 触发 Cloudflare 1010 问题）。实测线上推送样本文档 `_AI生成/杂谈/纳斯达克指数与支付宝QDII交易日.md` 成功入库（`pageId=8eda14329680ab38`），`list --status open` 与 `sync-markdown --dry-run`（扫描 479 篇）均正常通过。本轮未改动扩展源码，版本保持 `0.3.77`，不重建 `dist`。
+- 2026-12-07 · `cite-hover-popover-and-hermes-podcast-rules`：补齐两项体验与规则：①参照 `markdown-reader` 与 `meow-report-markdown.md` 规范，在 `web/src/ArticleMarkdown.tsx` 与 `web/src/styles.css` 中新增 `[cite:n]` / `[cite: 1, 2]` 上标引用渲染、悬停预览跳转浮窗（展示来源标题、摘要、外链直达及「跳到文末来源 ↓」）、`[cite source]` 编号块渲染与跳转闪烁高亮、`[[wikilink]]` 样式及裸链接自动识别；②参照 Hermes `~/.hermes/skills/media/podcast-capture/SKILL.md` 与 `transcript-cleanup/SKILL.md` 规范，扩展 `server/app/services/podcast.py` 与 `web/src/App.tsx` 同时支持小宇宙与机核（含机核官方时间轴拉取），内置长节目成稿规则（中文序号大章、`> **本节简介**：`、`**粗体小标题**`、`**[MM:SS]**`、`> **注释｜标题**：`）与未精校逐字稿标注，并在前端「导入播客」面板补充可选 DeepSeek API Key 输入。验证：pytest **19/19 通过**，`tests/multi-source-reader.test.ts` **4/4 通过**，`npm run build:web` 产出 `index-RkxuEWzX.js` 并已部署至 `liserverlite` 重启生效。本轮未改动扩展源码，版本保持 `0.3.77`，不重建 `dist`。
+- 2026-12-07 · `gcores-406-fix-batch-podcast-and-progress`：修复用户截图反馈的机核单集 `183674` HTTP 406 报错并升级播客导入体验：①根因定位为机核 JSON:API 强制要求 `Accept: application/vnd.api+json`，已在 `server/app/services/podcast.py` 修正并同步修复 `VideoCleanService` 返回字段由 `cleanedText` 更正为 `markdown`；②新增 `GET /api/v1/podcasts/config`、`GET /api/v1/podcasts/jobs` 与 `POST /api/v1/podcasts/batch`（单并发排队串行执行防 2C/4G OOM），扩展 `PodcastJob` 输出 `phase`（`fetching/asr/cleaning/saving/done/error`）、`asrCuesCount`、`cleanDoneChunks`/`cleanTotalChunks`；③前端 `web/src/App.tsx` 改为多行批量粘贴队列 + 4 阶段实时进度条（每 2 秒自动刷新并展示分段整理进度），默认读取服务端 DeepSeek Key 配置，仅在服务端未配时提供折叠式临时 Key 入口。验证：pytest **19/19 通过**，`npm run build:web` 产出 `index-zNfXkUFt.js`，已部署至 `liserverlite` 重启生效；`curl` 实测机核 `183674` 返回标题与 mp3 音频直链正常。本轮未改动扩展源码，版本保持 `0.3.77`，不重建 `dist`。
+- 2026-12-07 · `paid-podcast-drm-architecture-qa`：纯技术问答，解释主流付费播客平台（小宇宙、机核、Apple Podcasts 等）的三层内容保护机制（鉴权+短时效签名直链、HLS/AES-128 传输加密、以及 FairPlay/Widevine 硬件级 DRM）及 DRM 的完整加密与播放解密原理。本轮仅概念科普与问答，无插件功能改动，版本保持 `0.3.77`，不重建 `dist`。
+- 2026-12-07 · `fix-asr-transcribe-url-and-direct-audio-download`：修复用户截图反馈的播客本地 ASR 报错 `'AsrService' object has no attribute '_transcribe_url'`。在 `server/app/services/asr.py` 中新增公开方法 `transcribe_url()` 以及针对 `.mp3/.m4a/.wav/.aac/.ogg/.flac/.opus` 音频直链的直连流式下载通道（绕开 `yt-dlp` 视频流参数过滤），并更新 `server/app/services/podcast.py` 调用 `transcribe_url()`。验证：pytest **19/19 通过**，已同步 `asr.py` 与 `podcast.py` 至 `liserverlite` 并重启 `localmark-api.service`（`active`，`/api/health` 正常）。本轮未改动扩展源码，版本保持 `0.3.77`，不重建 `dist`。
+- 2026-12-07 · `podcast-duplicate-detection-and-platform-support-qa`：新增播客重复链接检测与强重跑能力，并解答 Apple Podcasts / Spotify 支持情况：①在 `server/app/services/podcast.py`、`server/app/models.py`、`server/app/routes/podcasts_v1.py` 中按确定性 `source_path` 查库与内存活动任务去重，若单集已在库且未传 `force=true`，直接返回 `alreadyExists: true` 与 `pageId` 不重复跑 ASR；②前端 `web/src/App.tsx` 与 `web/src/api.ts` 展示「已转写过」标签、直达「立即全屏阅读与标注」并提供「强制重新识别」按钮；③`server/tests/test_docs_and_threads.py` 补齐重复提交单测。验证：pytest **19/19 通过**，`npm run build:web` 产出 `index-DkYPIfWJ.js` 并已部署至 `liserverlite` 重启生效。本轮未改动扩展源码，版本保持 `0.3.77`，不重建 `dist`。
+- 2026-12-07 · `apple-podcasts-and-persistent-job-history`：接入 Apple Podcasts 公开单集解析，并解决“服务重启导致进行中播客任务与历史记录消失”的根因：①在 `server/app/services/podcast.py` 新增 `fetch_apple_episode`（经 iTunes Lookup API + RSS `<enclosure>` 兜底提取直链，支持 `?i=&t=` 时间码回跳与去重）；②在 `server/app/db.py` 新增 `podcast_jobs` 持久化表，每次任务提交、阶段切换、完成与失败实时落盘，服务重启时自动将未完成任务标为“服务重启导致任务中断”而非丢失；③前端 `web/src/App.tsx` 将任务列表升级为可按「全部 / 进行中 / 已完成 / 失败/中断」筛选的历史日志面板，并对失败/中断记录提供一键「重新识别」。验证：pytest **19/19 通过**，`npm run build:web` 产出 `index-M6cqFSRe.js` 并已部署至 `liserverlite` 重启生效。本轮未改动扩展源码，版本保持 `0.3.77`，不重建 `dist`。
+- 2026-12-07 · `localmark-qa-reply-qdii-thread`：响应用户截图核验 LocalMark 待回复 AI 追问队列，通过 `localmark-qa` CLI 拉取线上全部待回复线程（共 1 条：`pageId=8eda14329680ab38`《纳斯达克指数、交易日与支付宝 QDII：它们的日历为什么会错位》，线程 `f4d9f4e992d146ef8bba35940e52c40b`，引文 `QDII`，提问「这是啥意思」），结合全文上下文撰写 Markdown 解答并写回服务器（回复 `438c6af07ba14474bf2d1cebc6bc4775`，线程状态自动流转为 `pending_review` 待用户验收）。本轮无插件功能改动，版本保持 `0.3.77`，不重建 `dist`。
+- 2026-12-07 · `sync-markdown-reader-styles-and-fix-thread-scroll`：按用户实测截图反馈将网页端全屏阅读器正文/目录样式及样式设置同步为与 `markdown-reader` 一致，并修复右侧标注栏滚动与 AI 回复视觉：①新增 `web/src/readerSettings.ts`，完整同步 `markdown-reader` 的 21 项排版参数（`16px` 正文、`1.5` 行高、`700px` 栏宽、H1–H6 字号与段前段后间距、段落/列表间距）及 5 项阅读开关（字号缩放、显示目录编号、显示正文编号、标题逐级缩小、彩虹标题颜色），在 `web/src/DocumentReader.tsx` 顶栏新增「阅读设置」弹层与「自定义阅读样式…」实时预览弹窗并持久化至 `localStorage`；②改造 `web/src/ArticleMarkdown.tsx` 与 `web/src/styles.css`，正文与目录同步 `markdown-reader` 的 DOM 结构与 CSS 实现（`H1–H6` 自动层级编号与去重、无底边线标题、`.list-line` 列表与任务框、`.markdown-blockquote`、`#519aba` 蓝色无方括号 `.cite-ref` 引用角标 + `.source-line` +「返回正文」回跳脉冲、`.table-wrap`/`.markdown-table`、跳过独立 HTML 注释行）；③修复右侧标注栏长回复无法滚动的 Flexbox 缺陷（`.lm-reader-threads`/`.lm-reader-toc` 改为 `overflow: hidden`、滚动列表补 `min-height: 0`、`.lm-thread-card` 补 `flex-shrink: 0` 避免被压缩裁切）；④去掉 AI 回复块（`.lm-reply-item`）的外框、底色与左侧竖道，并以 `compact` 紧凑字号渲染侧栏回复。验证：`npm run build:web` 产出 `index-uSezQLbu.js` 与 `index-DALDDdo4.css`；`tests/multi-source-reader.test.ts` **4/4 通过**；已 rsync 同步至 `liserverlite:/opt/apps/localmark/static/`，实测线上 `/doc/8eda14329680ab38` 已返回最新资源哈希。本轮未改动扩展源码，版本保持 `0.3.77`，不重建 `dist`；线上浏览器强刷实测效果待用户现场确认。
+- 2026-12-07 · `git-dirty-status-and-commit-split-qa`：只读核查本地工作区 69 项未提交改动来源、服务器同步机制与推荐拆提交方案：①确认上次推送至 `origin/master` 为 `623bb0d`（`v0.3.75`，2026-12-05），之后 `v0.3.76`、`v0.3.77` 及 7 轮 Web/服务端迭代均仅在本地完成未提交，且受 Git 跟踪的 `dist/` 与 `server/static/` 构建产物哈希变更进一步放大了变动列表；②说明服务器 `liserverlite` 是通过本机 SSH + `rsync` 直接同步 `server/app/` 与 `server/static/` 并重启 `localmark-api.service`，而非在服务器上执行 `git pull`；③梳理全部本地改动并给出按主题拆分为 6 个独立提交的方案（视频划词修复、服务端存储/线程/播客后端、Web 全屏阅读与静态产物、Markdown 同步 CLI、扩展多来源适配与 v0.3.77 发布、需求与演进文档）。本轮仅只读排查与问答，无插件功能改动，版本保持 `0.3.77`，不重建 `dist`。
+- 2026-12-07 · `split-commits-and-push-master`：按 6 组主题将本地全部未提交改动分批提交并推送至 `origin/master`（依次为 `599da6c` 视频字幕划词与跨段高亮修复、`dffda47` 服务端多来源文档/Token/AI 追问与播客转写后端、`5ee5b30` Web 全屏阅读器/追问侧栏/播客队列与阅读样式设置及静态产物、`f31fa09` 本地 Markdown 增量同步 CLI 与单测、`9afa262` 扩展多来源路由适配与 `v0.3.77` 构建产物，以及本轮需求文档与 `Progression.md` 归档提交）。本轮仅 Git 提交与推送，无插件功能改动，版本保持 `0.3.77`，不重建 `dist`。
+
+### 0.3.76 · 2026-12-06 · 修复全屏视频字幕划词不弹标注窗与整理文字版跨自然段无法高亮
+
+- 原因：用户实测 `v0.3.75` 全屏「整理文字版」并附截图反馈两个问题：①全屏选中文字后有时不弹出选择颜色和写评论的浮窗；②跨自然段划词（如跨 4 段）即使弹出浮窗并点击颜色按钮也不会正常高亮。排查定位到三处根因：①`VideoTranscript.tsx` 仅在单个 `.cleaned-para` 上绑定 `onMouseUp`，全屏宽屏居中布局下在左右空白边距、段间空隙或标题上松开鼠标不会触发选区处理；`TranscriptParagraphs.tsx` 的 `startSelection` 也要求 `mousedown` 命中 `.cue`，从边距或段间空白起拖同样不触发；②`handleCleanedSelection` 仅按触发 `onMouseUp` 的单个段落 `p` 保存 `from.index = p.index`、`text = sel.toString()`，跨段时 `selectedText` 含换行符且跨越多个段落，`renderCleanedParagraphText` 与 `buildVideoArticleSnapshot` 按单段 `p.text.indexOf(quote)` 匹配全部落空，导致点击颜色保存后界面零高亮；③`composerRef` 的 `showPopover()` 依赖仅含 `draft.id/kind/time` 且 `saveDraft` 仅清除了 `window.getSelection()` 而未清理 ShadowRoot 选区。
+- 修复与改动：
+  - `src/video-ai.ts`：新增 `extractCleanedSelectionSegments`（按 DOM `Range` 逐段裁剪 `.cleaned-text`，跳过时间戳按钮、标题与空边界）与 `resolveArticleMarkInParagraph`（统一解析单段标注、新版跨段标注 `from.index..to.index` 及兼容 `v0.3.75` 已保存的旧跨段标注）；`buildVideoArticleSnapshot` 同步改用该解析器，跨段高亮逐段写入 `==...==` 并在末段附 `> [!note]`。
+  - `src/VideoTranscript.tsx`：为 `.cleaned-para` 补充 `data-para-index`，改为在 `.body` 上通过 `onMouseDown` + `document` 一次性 `mouseup` 监听完成「整理文字版」划词，支持从全屏边距起拖/松手及跨自然段保存；渲染与 `composerRef` 弹窗开关、`saveDraft` 的 ShadowRoot 选区清理同步完善。
+  - `src/TranscriptParagraphs.tsx`、`src/video-transcript.css`：放宽 `startSelection` 起拖区域至非交互控件区域，并为 `.paragraph-time` 增加 `user-select: none` 避免划词带入时间戳。
+  - `tests/video-ai.test.ts`：新增跨段标注解析（含旧版兼容）、Markdown 快照导出及 `jsdom` 跨段选区提取单元测试。
+- 从 `0.3.75` 递增至 `0.3.76`，同步 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json` 并重建 `dist`。
+- 验证：`npm run build` 通过（`dist/manifest.json` 为 `0.3.76`）；Vitest **33 个文件、301 项全部通过**。
+- 未验证：真实 Chrome 重载 `v0.3.76` 并刷新 B 站视频页后，全屏「整理文字版」单段/跨自然段划词弹窗与高亮效果待用户现场确认。
 
 ### 0.3.75 · 2026-12-05 · 统一 Page JSON 规范化序列化顺序，消除跨设备双同步 Git 键序冲突
 
@@ -23,6 +75,11 @@
 - 从 `0.3.74` 递增至 `0.3.75`，同步 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json`，重建 `dist`，提交并推送至 `origin/master`（本轮未改动 `server/app` 与 `web/`，服务端无需重新部署）。
 - 验证：`npm run build` 通过（`dist/manifest.json` 为 `0.3.75`）；Vitest **33 个文件、299 项全部通过**。
 - 未验证：双端 Chrome 重载 `v0.3.75` 后实际新增/同步网页验证无 Git 键序冲突待用户现场确认。
+
+#### 会话补充
+
+- 2026-12-06 · `subtitle-buttons-disabled-wait-cursor-qa`：只读排查用户截图反馈「下载字幕」与「整理」按钮不可点击且呈转圈状态是否与另一台电脑触发服务器语音识别卡住有关。核查 `src/VideoTranscript.tsx`、`src/video-transcript.css`、`src/background.ts` 与 `server/app/services/asr.py` 确认：①截图顶部占位符为「给当前视频时间点写评论…」、按钮文字为「下载字幕 / 整理」（非「下载中… / 整理中…」），表明当前页面 `hasTranscript` 为 `false`（未获取到官方字幕且本机无 `video:asr:<videoKey>` 缓存），按钮属正常禁用；②所谓“转圈”系 `src/video-transcript.css` 第 44–47 行 `button:disabled { cursor: wait; opacity: 0.55; }` 对所有禁用按钮统一显示系统等待光标所致；③与另一台电脑发起的服务端语音识别无直接因果关系（本机打开页面不会自动查询远端 ASR 任务，且 ASR 原始字幕缓存仅存发起端本机 IndexedDB），仅在再次点击「服务器语音识别」时可能受服务端单并发队列及 `(user_id, video_key)` 任务去重影响。本轮仅只读排查与问答，无插件功能改动，版本保持 `0.3.75`，不重建 `dist`。
+- 2026-12-06 · `liserverlite-asr-timeout-investigation`：SSH 连接 `liserverlite` 排查同视频点击「服务器语音识别」报 10 分钟超时原因。核查 `localmark-api.service`（PID `685697`）日志、线程与资源状态确认：①14:31:51 另一台设备（`188.253.4.100`）提交任务 `c8bbcb944bcc41a1`，14:41:24 本机（`188.253.4.102`）再次提交命中 `(user_id, video_key)` 去重复用同一任务，前端轮询满 240 次（10 分钟）于 14:52:11 超时；②下载阶段耗时约 17 分钟（`asr.py` 最多尝试 5 条 B 站直连线路每条 `timeout=180s` + `yt-dlp` 兜底 `timeout=300s`），约 14:49 进入 SenseVoice 推理（TID `1199916`/`1208238` 累计消耗约 5 分 18 秒 CPU，期间另有 `game-marketing-assistant` 定时任务竞争资源且 2G Swap 已满）；③14:54 核查时所有工作线程已空闲、`/tmp` 临时目录已清理、无 OOM，建议用户立即再点一次「服务器语音识别」直接命中服务端 1 小时内存结果缓存（若为报错结束则会重跑）。本轮仅只读排查，无插件功能改动，版本保持 `0.3.75`，不重建 `dist`。
 
 ### 0.3.74 · 2026-12-05 · 网页批注改回标注色竖道样式、仪表盘卡片改整框标注描边、默认展开网页多选标签抽屉并补齐服务端多选单测
 
