@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field
 
 from app.routes.deps import get_auth_context
-from app.services.auth import AuthContext
+from app.services.auth import AuthContext, ServiceError
 
 router = APIRouter(tags=["asr"])
 
@@ -26,9 +26,9 @@ class CleanJobCreateRequest(BaseModel):
     author: str = Field(default="", max_length=500)
     description: str = Field(default="", max_length=4000)
     cues: list[SubtitleCueInput] = Field(min_length=1, max_length=20000)
-    deepseekApiKey: str = Field(min_length=4, max_length=500)
-    deepseekModel: str = Field(default="deepseek-chat", max_length=200)
-    deepseekBaseUrl: str = Field(default="https://api.deepseek.com", max_length=500)
+    deepseekApiKey: str = Field(default="", max_length=500)
+    deepseekModel: str = Field(default="", max_length=200)
+    deepseekBaseUrl: str = Field(default="", max_length=500)
     force: bool = False
 
 
@@ -56,6 +56,12 @@ def create_clean_job(
     request: Request,
     ctx: AuthContext = Depends(get_auth_context),
 ) -> dict:
+    settings = request.app.state.settings
+    api_key = (body.deepseekApiKey or settings.deepseek_api_key or "").strip()
+    if not api_key:
+        raise ServiceError(400, "服务端未配置 DeepSeek API Key，且请求未提供临时 Key")
+    model = (body.deepseekModel or settings.deepseek_model or "deepseek-chat").strip()
+    base_url = (body.deepseekBaseUrl or settings.deepseek_base_url or "https://api.deepseek.com").strip()
     return request.app.state.video_clean_service.submit_job(
         user_id=ctx.user.id,
         video_key=body.videoKey,
@@ -63,9 +69,9 @@ def create_clean_job(
         title=body.title,
         author=body.author,
         description=body.description,
-        api_key=body.deepseekApiKey,
-        model=body.deepseekModel,
-        base_url=body.deepseekBaseUrl,
+        api_key=api_key,
+        model=model,
+        base_url=base_url,
         force=body.force,
     )
 

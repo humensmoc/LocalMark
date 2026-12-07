@@ -129,6 +129,45 @@ CREATE TABLE IF NOT EXISTS podcast_jobs (
 );
 CREATE INDEX IF NOT EXISTS idx_podcast_jobs_user_created ON podcast_jobs(user_id, created_at DESC);
 
+CREATE TABLE IF NOT EXISTS document_versions (
+  id TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  page_id TEXT NOT NULL,
+  version_no INTEGER NOT NULL,
+  parent_version_id TEXT NOT NULL DEFAULT '',
+  stage TEXT NOT NULL DEFAULT 'markdown',
+  step_label TEXT NOT NULL DEFAULT '',
+  instruction TEXT NOT NULL DEFAULT '',
+  markdown_body TEXT NOT NULL DEFAULT '',
+  content_sha256 TEXT NOT NULL DEFAULT '',
+  annotations_snapshot_json TEXT NOT NULL DEFAULT '[]',
+  created_at INTEGER NOT NULL,
+  UNIQUE(user_id, page_id, version_no)
+);
+CREATE INDEX IF NOT EXISTS idx_doc_versions_page ON document_versions(user_id, page_id, version_no ASC);
+
+CREATE TABLE IF NOT EXISTS doc_clean_jobs (
+  job_id TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  page_id TEXT NOT NULL,
+  source_version_id TEXT NOT NULL DEFAULT '',
+  target_version_id TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'queued',
+  phase TEXT NOT NULL DEFAULT 'queued',
+  stage TEXT NOT NULL DEFAULT '',
+  instruction TEXT NOT NULL DEFAULT '',
+  done_chunks INTEGER NOT NULL DEFAULT 0,
+  total_chunks INTEGER NOT NULL DEFAULT 0,
+  marks_total INTEGER NOT NULL DEFAULT 0,
+  marks_matched INTEGER NOT NULL DEFAULT 0,
+  retry_count INTEGER NOT NULL DEFAULT 0,
+  warning TEXT NOT NULL DEFAULT '',
+  error TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_doc_clean_jobs_page ON doc_clean_jobs(user_id, page_id, created_at DESC);
+
 CREATE TABLE IF NOT EXISTS taxonomies (
   user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
   data_json TEXT NOT NULL,

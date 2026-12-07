@@ -45,6 +45,14 @@ def create_thread(
     )
 
 
+@router.get("/api/v1/threads/stats")
+def get_thread_stats(
+    request: Request,
+    ctx: AuthContext = Depends(get_auth_context),
+) -> dict:
+    return request.app.state.threads_v1_service.get_page_thread_stats(ctx.user.id)
+
+
 @router.get("/api/v1/threads/{thread_id}")
 def get_thread(
     thread_id: str,

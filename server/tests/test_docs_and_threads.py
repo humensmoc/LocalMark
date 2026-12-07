@@ -5,6 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.services.podcast import (
+    PODCAST_IMPORT_CLEAN_INSTRUCTION,
     PodcastService,
     XiaoyuzhouEpisode,
     _podcast_source_identity,
@@ -297,3 +298,147 @@ def test_xiaoyuzhou_html_parser_and_async_job(authed_client: TestClient) -> None
         "apple-1000678901234",
         "podcasts/apple/apple-1000678901234.md",
     )
+
+
+def test_thread_idempotent_by_annotation_id_and_stats_endpoint(authed_client):
+    up = authed_client.put(
+        "/api/v1/docs/markdown",
+        json={
+            "source_path": "_AI生成/测试/线程统计.md",
+            "title": "线程统计测试",
+            "markdown_body": "# 标题\n\n测试正文内容。",
+        },
+    )
+    assert up.status_code == 200
+    page_id = up.json()["pageId"]
+
+    # Create thread with annotationId
+    t1 = authed_client.post(
+        "/api/v1/threads",
+        json={
+            "pageId": page_id,
+            "annotationId": "ann-001",
+            "quoteText": "测试正文",
+            "question": "第一版问题",
+            "needAi": True,
+        },
+    )
+    assert t1.status_code == 201
+    t1_id = t1.json()["id"]
+
+    # Re-submitting with the same annotationId reuses and updates the existing thread
+    t1_again = authed_client.post(
+        "/api/v1/threads",
+        json={
+            "pageId": page_id,
+            "annotationId": "ann-001",
+            "quoteText": "测试正文",
+            "question": "更新后的问题",
+            "needAi": True,
+        },
+    )
+    assert t1_again.status_code == 201
+    assert t1_again.json()["id"] == t1_id
+    assert t1_again.json()["question"] == "更新后的问题"
+
+    # Add an assistant reply and create a second resolved thread
+    rep = authed_client.post(
+        f"/api/v1/threads/{t1_id}/replies",
+        json={"role": "assistant", "bodyMarkdown": "这是 AI 回复", "modelName": "test-model"},
+    )
+    assert rep.status_code == 201
+
+    t2 = authed_client.post(
+        "/api/v1/threads",
+        json={
+            "pageId": page_id,
+            "annotationId": "ann-002",
+            "quoteText": "内容",
+            "question": "第二个问题",
+            "needAi": True,
+        },
+    )
+    t2_id = t2.json()["id"]
+    authed_client.patch(f"/api/v1/threads/{t2_id}", json={"status": "resolved"})
+
+    stats_resp = authed_client.get("/api/v1/threads/stats")
+    assert stats_resp.status_code == 200
+    page_stats = stats_resp.json()["stats"][page_id]
+    assert page_stats == {"open": 0, "pendingReview": 1, "resolved": 1, "totalReplies": 1}
+
+    pages_resp = authed_client.get("/api/pages")
+    assert pages_resp.status_code == 200
+    found = next(p for p in pages_resp.json()["pages"] if p["pageId"] == page_id)
+    assert found["pendingReviewThreadCount"] == 1
+    assert found["resolvedThreadCount"] == 1
+    assert found["totalThreadReplyCount"] == 1
+
+
+class _FakeDocCleanService:
+    def __init__(self) -> None:
+        self.instructions: list[str] = []
+        self.versions: list[str] = []
+
+    def record_version(self, user_id, page_id, *, stage, step_label, markdown_body, parent_version_id=""):
+        self.versions.append(stage)
+        return {"id": f"ver-{len(self.versions)}"}
+
+    def submit_clean_job(self, user_id, page_id, **kwargs):
+        self.instructions.append(kwargs.get("instruction", ""))
+        return {"jobId": "clean-1"}
+
+    def get_job(self, user_id, job_id):
+        return {"status": "done", "stage": "AI 清洗完成（v2）", "error": ""}
+
+
+def test_podcast_import_reuses_doc_clean_pipeline(authed_client: TestClient) -> None:
+    app = authed_client.app  # type: ignore[attr-defined]
+    fake = _FakeDocCleanService()
+    app.state.podcast_service = PodcastService(
+        app.state.settings,
+        app.state.docs_v1_service,
+        app.state.asr_service,
+        app.state.video_clean_service,
+        doc_clean_service=fake,
+        episode_fetcher=lambda _url: XiaoyuzhouEpisode(
+            eid="ep43doc",
+            url="https://www.xiaoyuzhoufm.com/episode/ep43doc",
+            title="EP43 文档清洗复用",
+            podcast_name="测试播客",
+            description="测试简介",
+            audio_url="https://media.xyzcdn.net/ep43.m4a",
+            duration_sec=1800.0,
+        ),
+        asr_runner=lambda _provider, _audio_url, _stage: [
+            {"start": 10.0, "end": 20.0, "text": "第一段测试内容。"},
+            {"start": 21.0, "end": 30.0, "text": "第二段测试内容。"},
+        ],
+    )
+
+    submit = authed_client.post(
+        "/api/v1/podcasts/xiaoyuzhou",
+        json={
+            "url": "https://www.xiaoyuzhoufm.com/episode/ep43doc",
+            "deepseekApiKey": "sk-test",
+        },
+    )
+    assert submit.status_code == 202
+    job_id = submit.json()["jobId"]
+
+    final_state = None
+    for _ in range(50):
+        poll = authed_client.get(f"/api/v1/podcasts/jobs/{job_id}").json()
+        if poll["status"] in {"done", "error"}:
+            final_state = poll
+            break
+        time.sleep(0.05)
+
+    assert final_state is not None
+    assert final_state["status"] == "done"
+    assert final_state["cleanUsed"] is True
+    assert fake.instructions == [PODCAST_IMPORT_CLEAN_INSTRUCTION]
+    assert fake.versions == ["raw_text"]
+
+    content = authed_client.get(f"/api/v1/docs/{final_state['pageId']}/content").json()
+    assert "原始逐字稿（未精校）" in content["markdownBody"]
+

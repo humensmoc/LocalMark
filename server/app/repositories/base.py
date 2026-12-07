@@ -245,6 +245,9 @@ class PageRepository(Protocol):
     def get_thread_counts_for_pages(
         self, user_id: int, page_ids: list[str]
     ) -> dict[str, dict[str, int]]: ...
+    def get_cleaned_page_ids(
+        self, user_id: int, page_ids: list[str]
+    ) -> set[str]: ...
 
 
 class ThreadRepository(Protocol):
@@ -294,6 +297,7 @@ class ThreadRepository(Protocol):
         need_ai: bool | None = None,
     ) -> ThreadRecord: ...
     def delete_thread(self, user_id: int, thread_id: str) -> bool: ...
+    def get_page_thread_stats(self, user_id: int) -> dict[str, dict[str, int]]: ...
 
 
 class TaxonomyRepository(Protocol):

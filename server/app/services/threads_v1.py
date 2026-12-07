@@ -186,3 +186,6 @@ class ThreadsV1Service:
         if not deleted:
             raise ServiceError(404, "标注线程不存在")
         return {"ok": True, "id": thread_id}
+
+    def get_page_thread_stats(self, user_id: int) -> dict[str, Any]:
+        return {"stats": self.threads.get_page_thread_stats(user_id)}

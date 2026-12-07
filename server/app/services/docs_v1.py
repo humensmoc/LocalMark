@@ -28,8 +28,9 @@ def compute_markdown_sha256(markdown_body: str) -> str:
 
 
 class DocsV1Service:
-    def __init__(self, pages: PageRepository) -> None:
+    def __init__(self, pages: PageRepository, doc_clean_service: Any = None) -> None:
         self.pages = pages
+        self._doc_clean_service = doc_clean_service
 
     def upsert_markdown(
         self,
@@ -48,6 +49,7 @@ class DocsV1Service:
         published: str = "",
         site: str = "",
         force: bool = False,
+        record_version: bool = True,
     ) -> dict[str, Any]:
         norm_path = normalize_source_path(source_path)
         page_id = deterministic_markdown_page_id(norm_path)
@@ -74,6 +76,22 @@ class DocsV1Service:
             extra_meta=extra_meta,
             force=force,
         )
+        if self._doc_clean_service is not None and record_version and action in {"created", "updated"}:
+            stage = "markdown"
+            label = "初始 Markdown" if action == "created" else "文档更新"
+            if source_type == "podcast_transcript":
+                stage = "raw_text" if "未精校" in markdown_body[:600] else "cleaned"
+                label = "原始逐字稿" if stage == "raw_text" else "播客文稿"
+            elif source_type == "video_transcript":
+                stage = "cleaned" if "AI 整理" in markdown_body[:600] else "markdown"
+                label = "视频整理稿" if stage == "cleaned" else "视频文字稿"
+            self._doc_clean_service.record_version(
+                user_id,
+                rec.page_id,
+                stage=stage,
+                step_label=label,
+                markdown_body=markdown_body,
+            )
         return {
             "status": action,
             "pageId": rec.page_id,

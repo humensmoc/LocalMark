@@ -34,6 +34,7 @@ from app.security import SlidingWindowRateLimiter
 from app.services import (
     AsrService,
     AuthService,
+    DocCleanService,
     DocsV1Service,
     MediaService,
     PageService,
@@ -71,9 +72,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     share_service = ShareService(share_repo, page_repo, media_repo)
     asr_service = AsrService(cfg)
     video_clean_service = VideoCleanService()
-    docs_v1_service = DocsV1Service(page_repo)
+    doc_clean_service = DocCleanService(cfg, page_repo, thread_repo)
+    docs_v1_service = DocsV1Service(page_repo, doc_clean_service=doc_clean_service)
     threads_v1_service = ThreadsV1Service(thread_repo)
-    podcast_service = PodcastService(cfg, docs_v1_service, asr_service, video_clean_service)
+    podcast_service = PodcastService(
+        cfg,
+        docs_v1_service,
+        asr_service,
+        video_clean_service,
+        doc_clean_service=doc_clean_service,
+    )
 
     application = FastAPI(title="LocalMark API", version="0.1.0")
     application.state.settings = cfg
@@ -93,6 +101,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.state.share_service = share_service
     application.state.asr_service = asr_service
     application.state.video_clean_service = video_clean_service
+    application.state.doc_clean_service = doc_clean_service
     application.state.docs_v1_service = docs_v1_service
     application.state.threads_v1_service = threads_v1_service
     application.state.podcast_service = podcast_service

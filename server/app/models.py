@@ -113,3 +113,11 @@ class PodcastBatchRequest(BaseModel):
     deepseekApiKey: str | None = Field(default=None, max_length=500)
     skipClean: bool = False
     force: bool = False
+
+
+class DocCleanStartRequest(BaseModel):
+    instruction: str = Field(default="", max_length=10000)
+    baseVersionId: str = Field(default="", max_length=128)
+    deepseekApiKey: str | None = Field(default=None, max_length=500)
+    deepseekModel: str | None = Field(default=None, max_length=200)
+    deepseekBaseUrl: str | None = Field(default=None, max_length=500)

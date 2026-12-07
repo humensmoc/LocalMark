@@ -103,6 +103,15 @@ def parse_ts_tag(tag: str) -> int | None:
     return int(m.group(1)) * 60 + int(m.group(2))
 
 
+PREPASS_MAX_CHARS = 70000
+SUMMARY_MAX_CHARS = 70000
+SHORT_VIDEO_MAX_CHARS = 6500
+SHORT_VIDEO_MAX_SECONDS = 900
+CHAPTER_CHUNK_MAX_CHARS = 6500
+DEFAULT_BODY_MAX_TOKENS = 8192
+DESCRIPTION_MAX_CHARS = 12000
+
+
 def chunk_cues(cues: list[dict[str, Any]], chunk_seconds: int = 240) -> list[list[dict[str, Any]]]:
     if not cues:
         return []
@@ -119,6 +128,81 @@ def chunk_cues(cues: list[dict[str, Any]], chunk_seconds: int = 240) -> list[lis
     if current:
         chunks.append(current)
     return chunks
+
+
+def _cues_char_len(cues: list[dict[str, Any]]) -> int:
+    return sum(len(str(c.get("text") or "")) + 10 for c in cues)
+
+
+def chunk_cues_by_chapters(
+    cues: list[dict[str, Any]],
+    chapters: list[dict[str, Any]] | None,
+    *,
+    max_chunk_chars: int = CHAPTER_CHUNK_MAX_CHARS,
+    fallback_seconds: int = 360,
+) -> list[list[dict[str, Any]]]:
+    """Split cues along blueprint chapter boundaries; keep short videos single-shot and subdivide huge chapters."""
+    if not cues:
+        return []
+
+    chapter_starts: list[int] = []
+    if isinstance(chapters, list):
+        for ch in chapters:
+            if not isinstance(ch, dict):
+                continue
+            ts = parse_ts_tag(str(ch.get("time") or ""))
+            if ts is not None:
+                chapter_starts.append(ts)
+    chapter_starts = sorted(set(chapter_starts))
+
+    if len(chapter_starts) < 2:
+        total_chars = _cues_char_len(cues)
+        duration = max(0.0, float(cues[-1].get("end", cues[-1]["start"])) - float(cues[0]["start"]))
+        if total_chars <= SHORT_VIDEO_MAX_CHARS and duration <= SHORT_VIDEO_MAX_SECONDS:
+            return [cues]
+        return chunk_cues(cues, fallback_seconds)
+
+    # Group cues into chapter buckets
+    buckets: list[list[dict[str, Any]]] = [[] for _ in chapter_starts]
+    ch_idx = 0
+    for cue in cues:
+        start = float(cue["start"])
+        while ch_idx + 1 < len(chapter_starts) and start >= chapter_starts[ch_idx + 1] - 1.0:
+            ch_idx += 1
+        buckets[ch_idx].append(cue)
+    buckets = [b for b in buckets if b]
+    if not buckets:
+        return [cues]
+
+    # Merge tiny adjacent chapters only when there are many chapters (avoids fragmenting long podcasts/videos)
+    if len(buckets) >= 4:
+        merged: list[list[dict[str, Any]]] = []
+        for b in buckets:
+            if merged and _cues_char_len(merged[-1]) + _cues_char_len(b) <= 3800:
+                merged[-1].extend(b)
+            else:
+                merged.append(list(b))
+        buckets = merged
+
+    # Subdivide any oversized chapter bucket at cue boundaries
+    final_chunks: list[list[dict[str, Any]]] = []
+    for b in buckets:
+        if _cues_char_len(b) <= max_chunk_chars:
+            final_chunks.append(b)
+            continue
+        cur: list[dict[str, Any]] = []
+        cur_len = 0
+        for cue in b:
+            clen = len(str(cue.get("text") or "")) + 10
+            if cur and cur_len + clen > max_chunk_chars:
+                final_chunks.append(cur)
+                cur = []
+                cur_len = 0
+            cur.append(cue)
+            cur_len += clen
+        if cur:
+            final_chunks.append(cur)
+    return final_chunks
 
 
 def normalize_chunk_timestamps(
@@ -156,7 +240,7 @@ def normalize_chunk_timestamps(
     return "\n\n".join(out), last_time
 
 
-def _build_prepass_transcript_sample(cues: list[dict[str, Any]], max_chars: int = 16000) -> str:
+def _build_prepass_transcript_sample(cues: list[dict[str, Any]], max_chars: int = PREPASS_MAX_CHARS) -> str:
     """Build a compact transcript representation for global prepass within token budget."""
     lines = [f"[{format_ts(c['start'])}] {c['text']}" for c in cues]
     full = "\n".join(lines)
@@ -238,7 +322,7 @@ def _extract_tail_context(markdown: str, max_chars: int = 260) -> str:
     return ""
 
 
-def _build_summary_body_sample(body_md: str, max_chars: int = 22000) -> str:
+def _build_summary_body_sample(body_md: str, max_chars: int = SUMMARY_MAX_CHARS) -> str:
     if len(body_md) <= max_chars:
         return body_md
     blocks = [b.strip() for b in re.split(r"\n{2,}", body_md) if b.strip()]
@@ -346,7 +430,7 @@ class VideoCleanService:
             cues,
             sanitize_text(title),
             sanitize_text(author),
-            sanitize_text(description)[:600],
+            sanitize_text(description)[:DESCRIPTION_MAX_CHARS],
             clean_key,
             clean_model,
             clean_base,
@@ -470,7 +554,7 @@ class VideoCleanService:
                     model,
                     prepass_prompt,
                     system_prompt=PREPASS_SYSTEM_PROMPT,
-                    max_tokens=2048,
+                    max_tokens=4096,
                 )
                 prepass_plan = _parse_prepass_json(prepass_raw)
                 style_guide_block = _format_style_guide_block(prepass_plan)
@@ -479,8 +563,8 @@ class VideoCleanService:
                 prepass_plan = {}
                 style_guide_block = ""
 
-            # Stage 2: Chunked cleanup with global consistency constraints + previous tail overlap
-            chunks = chunk_cues(sanitized_cues, 240)
+            # Stage 2: Chapter-boundary cleanup with global consistency constraints + previous tail overlap
+            chunks = chunk_cues_by_chapters(sanitized_cues, prepass_plan.get("chapters"))
             cleaned_parts: list[str] = []
             last_time = 0
             prev_tail = ""
@@ -520,7 +604,7 @@ class VideoCleanService:
                     model,
                     user_prompt,
                     system_prompt=CHUNK_SYSTEM_PROMPT,
-                    max_tokens=4096,
+                    max_tokens=DEFAULT_BODY_MAX_TOKENS,
                 )
                 if not raw_text:
                     raise RuntimeError(f"DeepSeek 第 {idx + 1} 段返回内容为空")

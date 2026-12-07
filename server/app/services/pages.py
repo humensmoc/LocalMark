@@ -14,8 +14,44 @@ from app.security import validate_page_id
 from app.services.auth import ServiceError
 
 
+def infer_content_stage(
+    rec: PageRecord,
+    *,
+    has_cleaned_version: bool = False,
+) -> int:
+    """Infer 4-stage content lifecycle (1=原始, 2=文本, 3=Markdown, 4=清洗)."""
+    if has_cleaned_version:
+        return 4
+    data = rec.data if isinstance(rec.data, dict) else {}
+    article = data.get("article")
+    md = (rec.markdown_body or "").strip()
+    if not md and isinstance(article, dict) and isinstance(article.get("markdown"), str):
+        md = article["markdown"].strip()
+    source_type = rec.source_type or "web"
+    if md:
+        head = md[:600]
+        if source_type in {"podcast_transcript", "video_transcript"}:
+            if "未精校" in head or "原始逐字稿" in head:
+                return 2
+            if "AI 整理" in head or "AI 精整" in head or "AI 清洗" in head or "## 摘要" in head:
+                return 4
+            return 3
+        if "AI 整理" in head or "AI 精整" in head or "AI 清洗" in head:
+            return 4
+        return 3
+    video_marks = data.get("videoMarks") if isinstance(data.get("videoMarks"), list) else []
+    if source_type == "video_transcript" and any(
+        isinstance(m, dict) and m.get("kind") == "subtitle" for m in video_marks
+    ):
+        return 2
+    return 1
+
+
 def serialize_page_summary(
-    rec: PageRecord, thread_counts: dict[str, int] | None = None
+    rec: PageRecord,
+    thread_counts: dict[str, int] | None = None,
+    *,
+    has_cleaned_version: bool = False,
 ) -> dict[str, Any]:
     data = rec.data if isinstance(rec.data, dict) else {}
     annotations = data.get("annotations") if isinstance(data.get("annotations"), list) else []
@@ -40,9 +76,11 @@ def serialize_page_summary(
         "videoMarkCount": len(video_marks),
         "noteCount": note_count,
         "hasArticle": bool(rec.markdown_body or (isinstance(article, dict) and article.get("markdown"))),
+        "contentStage": infer_content_stage(rec, has_cleaned_version=has_cleaned_version),
         "openThreadCount": int(counts.get("open", 0)),
         "pendingReviewThreadCount": int(counts.get("pending_review", 0)),
         "resolvedThreadCount": int(counts.get("resolved", 0)),
+        "totalThreadReplyCount": int(counts.get("total_replies", 0)),
         "revision": rec.revision,
         "syncSeq": rec.sync_seq,
         "createdAt": rec.created_at,
@@ -58,7 +96,9 @@ def serialize_page_summary(
     return summary
 
 
-def serialize_page_detail(rec: PageRecord) -> dict[str, Any]:
+def serialize_page_detail(
+    rec: PageRecord, *, has_cleaned_version: bool = False
+) -> dict[str, Any]:
     return {
         "pageId": rec.page_id,
         "title": rec.title,
@@ -70,6 +110,7 @@ def serialize_page_detail(rec: PageRecord) -> dict[str, Any]:
         "sourcePath": rec.source_path,
         "contentSha256": rec.content_sha256,
         "markdownBody": rec.markdown_body,
+        "contentStage": infer_content_stage(rec, has_cleaned_version=has_cleaned_version),
         "data": rec.data,
         "revision": rec.revision,
         "syncSeq": rec.sync_seq,
@@ -125,11 +166,18 @@ class PageService:
             doc_origin=doc_origin or None,
             thread_status=thread_status or None,
         )
-        thread_counts_map = self.pages.get_thread_counts_for_pages(
-            user_id, [r.page_id for r in records]
-        )
+        page_ids = [r.page_id for r in records]
+        thread_counts_map = self.pages.get_thread_counts_for_pages(user_id, page_ids)
+        cleaned_ids = self.pages.get_cleaned_page_ids(user_id, page_ids)
         return {
-            "pages": [serialize_page_summary(r, thread_counts_map.get(r.page_id)) for r in records],
+            "pages": [
+                serialize_page_summary(
+                    r,
+                    thread_counts_map.get(r.page_id),
+                    has_cleaned_version=(r.page_id in cleaned_ids),
+                )
+                for r in records
+            ],
             "total": total,
             "limit": safe_limit,
             "offset": safe_offset,
@@ -144,7 +192,8 @@ class PageService:
         rec = self.pages.get_page(user_id, page_id)
         if rec is None:
             raise ServiceError(404, "网页不存在")
-        return serialize_page_detail(rec)
+        cleaned_ids = self.pages.get_cleaned_page_ids(user_id, [rec.page_id])
+        return serialize_page_detail(rec, has_cleaned_version=(rec.page_id in cleaned_ids))
 
     def create_page(self, user_id: int, raw_page_id: str, data: dict[str, Any]) -> dict[str, Any]:
         try:

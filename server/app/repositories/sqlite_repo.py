@@ -66,10 +66,8 @@ def _infer_source_type(data: dict[str, Any], url: str) -> str:
         return "video_transcript"
     lower_url = url.lower()
     if any(h in lower_url for h in ("bilibili.com/video", "youtube.com/watch", "youtu.be/", "gdcvault.com/")):
-        article = data.get("article")
-        if isinstance(article, dict) and article.get("markdown"):
-            return "video_transcript"
-    if "xiaoyuzhoufm.com/episode/" in lower_url:
+        return "video_transcript"
+    if any(h in lower_url for h in ("xiaoyuzhoufm.com/episode/", "gcores.com/radios/", "podcasts.apple.com/")):
         return "podcast_transcript"
     return "web"
 
@@ -1262,10 +1260,11 @@ class SqlitePageRepository:
         with _transaction(self.db_path) as conn:
             rows = conn.execute(
                 f"""
-                SELECT page_id, status, COUNT(*) AS cnt
-                FROM annotation_threads
-                WHERE user_id = ? AND page_id IN ({placeholders})
-                GROUP BY page_id, status
+                SELECT t.page_id, t.status, COUNT(DISTINCT t.id) AS cnt, COUNT(r.id) AS reply_cnt
+                FROM annotation_threads t
+                LEFT JOIN annotation_replies r ON r.thread_id = t.id
+                WHERE t.user_id = ? AND t.page_id IN ({placeholders})
+                GROUP BY t.page_id, t.status
                 """,
                 [user_id, *cleaned],
             ).fetchall()
@@ -1273,8 +1272,28 @@ class SqlitePageRepository:
         for r in rows:
             pid = str(r["page_id"])
             st = str(r["status"])
-            result.setdefault(pid, {})[st] = int(r["cnt"])
+            bucket = result.setdefault(pid, {})
+            bucket[st] = int(r["cnt"])
+            bucket["total_replies"] = bucket.get("total_replies", 0) + int(r["reply_cnt"] or 0)
         return result
+
+    def get_cleaned_page_ids(
+        self, user_id: int, page_ids: list[str]
+    ) -> set[str]:
+        cleaned = [p for p in dict.fromkeys(page_ids) if p]
+        if not cleaned:
+            return set()
+        placeholders = ",".join("?" for _ in cleaned)
+        with _transaction(self.db_path) as conn:
+            rows = conn.execute(
+                f"""
+                SELECT DISTINCT page_id
+                FROM document_versions
+                WHERE user_id = ? AND page_id IN ({placeholders}) AND stage = 'cleaned'
+                """,
+                [user_id, *cleaned],
+            ).fetchall()
+        return {str(r["page_id"]) for r in rows}
 
 
 class SqliteTaxonomyRepository:
@@ -1577,6 +1596,56 @@ class SqliteThreadRepository:
             ).fetchone()
             if page is None:
                 raise NotFoundError("关联文档不存在")
+            existing = None
+            if annotation_id:
+                existing = conn.execute(
+                    """
+                    SELECT * FROM annotation_threads
+                    WHERE user_id = ? AND page_id = ? AND annotation_id = ?
+                    ORDER BY created_at DESC LIMIT 1
+                    """,
+                    (user_id, page_id, annotation_id),
+                ).fetchone()
+            if existing is not None:
+                target_id = str(existing["id"])
+                final_quote = quote_text or str(existing["quote_text"] or "")
+                final_heading = heading_context or str(existing["heading_context"] or "")
+                final_color = color or str(existing["color"] or "yellow")
+                final_question = question if question != "" else str(existing["question"] or "")
+                final_need_ai = 1 if (need_ai or int(existing["need_ai"])) else 0
+                final_status = "open" if need_ai else str(existing["status"] or status)
+                conn.execute(
+                    """
+                    UPDATE annotation_threads
+                    SET quote_text = ?, heading_context = ?, color = ?, question = ?,
+                        need_ai = ?, status = ?, updated_at = ?
+                    WHERE id = ? AND user_id = ?
+                    """,
+                    (
+                        final_quote,
+                        final_heading,
+                        final_color,
+                        final_question,
+                        final_need_ai,
+                        final_status,
+                        ts,
+                        target_id,
+                        user_id,
+                    ),
+                )
+                row = conn.execute(
+                    """
+                    SELECT t.*, p.title AS page_title, p.url AS page_url,
+                           p.source_type AS page_source_type, p.source_path AS page_source_path
+                    FROM annotation_threads t
+                    LEFT JOIN pages p ON p.user_id = t.user_id AND p.page_id = t.page_id
+                    WHERE t.id = ?
+                    """,
+                    (target_id,),
+                ).fetchone()
+                replies_map = self._load_replies_map(conn, [target_id])
+                return _row_to_thread(row, replies_map.get(target_id, ()))
+
             conn.execute(
                 """
                 INSERT INTO annotation_threads(
@@ -1784,3 +1853,31 @@ class SqliteThreadRepository:
                 (user_id, thread_id),
             )
             return cur.rowcount == 1
+
+    def get_page_thread_stats(self, user_id: int) -> dict[str, dict[str, int]]:
+        with _transaction(self.db_path) as conn:
+            rows = conn.execute(
+                """
+                SELECT t.page_id, t.status, COUNT(DISTINCT t.id) AS cnt, COUNT(r.id) AS reply_cnt
+                FROM annotation_threads t
+                LEFT JOIN annotation_replies r ON r.thread_id = t.id
+                WHERE t.user_id = ? AND t.status IN ('open', 'pending_review', 'resolved')
+                GROUP BY t.page_id, t.status
+                """,
+                (user_id,),
+            ).fetchall()
+        result: dict[str, dict[str, int]] = {}
+        for r in rows:
+            pid = str(r["page_id"])
+            st = str(r["status"])
+            bucket = result.setdefault(
+                pid, {"open": 0, "pendingReview": 0, "resolved": 0, "totalReplies": 0}
+            )
+            if st == "open":
+                bucket["open"] = int(r["cnt"])
+            elif st == "pending_review":
+                bucket["pendingReview"] = int(r["cnt"])
+            elif st == "resolved":
+                bucket["resolved"] = int(r["cnt"])
+            bucket["totalReplies"] += int(r["reply_cnt"] or 0)
+        return result

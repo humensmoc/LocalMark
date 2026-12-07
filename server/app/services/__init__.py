@@ -1,5 +1,6 @@
 from .asr import AsrService
 from .auth import AuthContext, AuthService
+from .doc_clean import DocCleanService
 from .docs_v1 import DocsV1Service
 from .media import MediaService
 from .pages import PageService
@@ -13,6 +14,7 @@ __all__ = [
     "AsrService",
     "AuthService",
     "AuthContext",
+    "DocCleanService",
     "DocsV1Service",
     "MediaService",
     "PageService",
