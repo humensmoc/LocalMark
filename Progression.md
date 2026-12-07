@@ -4,13 +4,86 @@
 
 ## 阅读说明
 
-- 当前核对版本：**0.4.0**。package、lock 顶层/根包及 public/dist manifest 一致，构建版本为 0.4.0。重新加载扩展并刷新网页后应核对侧栏底部版本 0.4.0；本地验证不代表用户当前页面已更新。
+- 当前核对版本：**0.4.6**。package、lock 顶层/根包及 public/dist manifest 一致，构建版本为 0.4.6。重新加载扩展并刷新网页后应核对侧栏底部版本 0.4.6；本地验证不代表用户当前页面已更新。
 - 早期使用 `1.0.0`—`1.0.10`，2026-09-17 明确尚未正式发布，纠正为 `0.1.10`，之后使用 `0.x.y`。以下保留真实旧编号，按演进时间倒序，而非按主版本数值排序。
 - 历史依据为 Codex 对话、当前仓库 Git 历史及 [TESTING.md](TESTING.md)。下文“历史验证”仅转述当时记录，本次建档没有重新运行产品测试。对话来源编号见文末。
 - `0.2.9`、`0.2.18` 是可确认的中间构建；`0.2.19` 已交付卡片调整，但翻译功能最终以 `0.2.21` 整合交付。不能把版本递增次数等同于独立发布次数。
 - 每版写明实际改动、验证和限制。无插件功能改动的讨论、文档调整与排查，在当前版本的“会话补充”中按回合追加；待办不计作已实现功能。
 
 ## 0.4 系列：全媒介闭环与文档版本化
+
+### 0.4.6 · 2026-12-08 · 网页阅读器：划词弹出的标注面板支持点击外部收起
+
+- 原因：用户反馈在网页阅读器里选中一段正文后弹出标注编辑面板，点击面板之外的页面区域面板不消失，只能手动点 × 或按 Esc，面板会一直挡在正文上。
+- 新增与改动（`web/src/DocumentReader.tsx`）：
+  - 新建 `draftPanelRef` 指向划词面板容器，新增一个 `mousedown`（捕获阶段）文档监听：面板存在时，落在面板之外的鼠标按下即 `setDraft(null)` 收起面板；落在面板内部（颜色点、文本框、保存/待处理按钮）不受影响。
+  - 保存请求进行中（`savingDraft`）不收起，避免保存过程中面板消失、错误提示无处可见。
+  - 与既有 `editDraft`（编辑已有高亮的浮动面板）的外部点击监听保持同一套写法，两处行为一致；Esc 关闭逻辑保持不变。
+- 从 `0.4.5` 递增至 `0.4.6`，同步 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json`，重建 `dist` 与 `server/static/`（`index-BLMhIFr6.js`、`index-CPy_9dFK.css`）。
+- 验证：`npx tsc --noEmit` 通过；`npm run build`、`npm run build:web` 通过；Vitest **38 个文件、328 项全部通过**；Playwright 真实 Chrome（本地静态服务 + 模拟 API）实测：划词后面板出现 1 个 → 点击正文空白处后消失 → 再次划词面板出现且点击面板内部保持打开、可正常输入 → 点击右侧标注栏同样收起 → 关闭后再划词仍能重新弹出，控制台无报错，截图核对面板位置与正文显示正常。已将 `server/static/` 同步至 `liserverlite:/opt/apps/localmark/static/` 并重启 `localmark-api.service`，服务 `active`，`/api/health` 返回 `{"ok":true,"service":"localmark-api"}`；线上首页引用 `index-BLMhIFr6.js` / `index-CPy_9dFK.css`，线上 JS 的 sha256 与本地构建产物一致（`d57bd6a8…`）。
+- 未验证：扩展重新加载与用户浏览器强刷后的现场点击行为待确认；扩展端 content script 的划词面板本轮未改动（其已有空白处点击收起逻辑）。
+
+#### 会话补充
+
+- 2026-12-08 · `commit-0.4.1-0.4.6-and-push`：用户要求提交并推送此前累积的 0.4.1–0.4.6 改动，并询问此前多次仅用 rsync 部署是否有隐患。按 `git-split-commit-and-sync` 拆为 4 个提交：`5dd3d65` 网页阅读器（跨段高亮、时间线、顶栏隐藏、面板点击外部关闭）、`a88c657` 网页端标注计入卡片高亮/批注统计、`9099d4a` v0.4.6 发布构建、本条 docs。核对确认服务器 `/opt/apps/localmark` 不是 Git 仓库，`static/` 下只有 `assets/` 与 `index.html`，数据与媒体在 `/opt/apps/localmark-data`，因此对 `server/static/` 使用 `--delete` 不会误删运行时文件；风险在于线上内容与 Git 无法一一对应、旧版本无法按提交回滚、依赖（`pyproject.toml`/`uv.lock`）与数据库变更不在 rsync 覆盖范围内，需人工同步。无插件功能改动。
+
+### 0.4.5 · 2026-12-08 · 顶部栏鼠标靠近才显示；网页标注的「批注」数量并入卡片
+
+- 原因：①用户希望阅读页顶部那一大条工具栏默认隐藏，只在鼠标靠近顶部时出现，保持清爽阅读；②`0.4.4` 只把网页端线程计入了「高亮」，带文字的网页批注没有被计入「批注」数量。
+- 新增与改动：
+  - **顶部栏自动隐藏（`web/src/DocumentReader.tsx`、`web/src/styles.css`）**：新增 `topbarVisible` 状态，默认隐藏（`(hover: hover)` 设备）；`pointermove` 在 `clientY <= 36` 时显示、`> 96` 时 420ms 后隐藏，鼠标进入顶栏或焦点落入顶栏时保持显示，版本/阅读设置菜单打开期间固定显示；触屏设备（无 hover）始终显示，避免无法操作。隐藏时 `translateY(-105%) + opacity 0 + pointer-events none`，目录、标注栏与时间线列的 sticky `top`/高度在隐藏状态下改为 `0` / `100dvh`，显示时恢复 `52px`。
+  - **批注计数（`server/app/repositories/sqlite_repo.py`、`server/app/services/pages.py`、`src/model.ts`、`src/PageCard.tsx`、`web/src/App.tsx`、`web/src/api.ts`）**：线程统计新增 `web_note_cnt`（`annotation_id` 为空且 `question` 非空），输出 `webNotes` / `webNoteCount`；网页卡片 `noteCount + webNoteCount`，扩展 `PageCard` 的批注数加上 `threadStats.webNotes`，`hasStats` 与 aria-label 同步。
+  - **服务端测试（`server/tests/test_docs_and_threads.py`）**：统计断言补 `webNotes: 0`，新增「带文字的网页线程计入批注」用例。
+- 从 `0.4.4` 递增至 `0.4.5`，同步 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json`，重建 `dist` 与 `server/static/`（`index-DTLSZbEZ.js`、`index-CPy_9dFK.css`）。
+- 验证：`pytest` **26/26 通过**；`npx tsc --noEmit`、`npm run build`、`npm run build:web` 通过；Vitest **38 个文件、328 项全部通过**；Playwright 真实 Chrome 实测顶部栏「初始隐藏 → 鼠标靠近顶部显示 → 移开后隐藏」为 `true/true/true`，时间线列 `w=14`、目录收起仍可见、进度与标注跳转正常，无控制台报错；线上库核对播客页 `0134340a8ff7397d` 现有 37 条网页线程、其中 19 条带文字批注；已同步 `server/app/` 与 `server/static/` 至 `liserverlite` 并重启，服务 `active`，`/api/health` 正常，线上首页引用 `index-DTLSZbEZ.js` / `index-CPy_9dFK.css`，脚本含 `topbar-hidden`。
+- 未验证：用户刷新后的现场显示待确认；触屏设备固定显示顶部栏，未做手势唤出；网页端创建的标注仍不写入页面 `data.annotations`，分享/颜色目录仍不包含它们。
+
+### 0.4.4 · 2026-12-08 · 时间线条收细；网页端标注计入卡片高亮数（修复播客/文档标注不被识别）
+
+- 原因：①用户反馈 `0.4.3` 的时间线竖条 28px 过粗，希望更细；②用户在网页版给播客文字稿划词标注后，网页主页卡片、扩展侧边栏卡片与仪表盘卡片都不显示高亮数量。核查确认：网页阅读器创建的标注只写入 `annotation_threads`（`annotation_id` 为空），而三处卡片都只统计页面 `data.annotations`，播客/文档页没有扩展标注，所以高亮数恒为 0；`/api/v1/threads/stats` 也只统计 open/pending_review/resolved，纯高亮（note）线程完全不可见。
+- 新增与改动：
+  - **时间线条收细（`web/src/styles.css`）**：独立时间线列由 28px 改为 14px，四种网格模板同步；圆点 9px → 8px，悬停气泡起点 `left: 24px` → `16px`，进度填充逻辑不变。
+  - **服务端统计（`server/app/repositories/sqlite_repo.py`、`server/app/services/pages.py`）**：
+    - `get_thread_counts_for_pages` 与 `get_page_thread_stats` 增加 `COUNT(DISTINCT CASE WHEN t.annotation_id = '' THEN t.id END)`，分别输出 `web_highlights` / `webHighlights`；后者取消 `status IN (...)` 过滤，使 note 状态线程也能被统计，但 QA 徽章仍只按 open/pending_review/resolved 计算。
+    - `serialize_page_summary` 新增 `webHighlightCount`，网页主页卡片可直接合并计数。
+  - **卡片计数（`web/src/App.tsx`、`web/src/api.ts`、`src/model.ts`、`src/PageCard.tsx`）**：网页卡片 `annCount = annotationCount + webHighlightCount`；扩展 `PageThreadStats` 增加 `webHighlights`，共享 `PageCard` 的高亮数改为 `page.annotations.length + webHighlights`，并同步 aria-label 与 `hasStats` 判断，侧边栏与仪表盘卡片自动生效。已带 `annotationId` 的线程不计入，避免与页面标注重复。
+  - **服务端测试（`server/tests/test_docs_and_threads.py`）**：补充 `webHighlights` / `webHighlightCount` 断言，并新增「无 annotationId 线程计为高亮、annotationCount 仍为 0」用例。
+- 从 `0.4.3` 递增至 `0.4.4`，同步 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json`，重建 `dist` 与 `server/static/`（`index-CpqOT2gH.js`、`index-DcYX0qB-.css`）。
+- 验证：服务端 `pytest` **26/26 通过**；`npx tsc --noEmit` 通过；`npm run build`、`npm run build:web` 通过；Vitest **38 个文件、328 项全部通过**；Playwright 真实 Chrome 实测时间线列 `w=14`、正文起点 `x=254`、目录收起后列仍可见、进度与跳转正常；线上数据库核对播客页 `0134340a8ff7397d` 有 35 条 `annotation_id` 为空的 web 线程（34 note + 1 open）；已 `rsync` `server/app/` 与 `server/static/` 至 `liserverlite` 并重启 `localmark-api.service`，服务 `active`，`/api/health` 正常，线上首页引用 `index-CpqOT2gH.js` / `index-DcYX0qB-.css`，脚本含 `webHighlightCount`。
+- 未验证：用户强刷网页并重载扩展后，三处卡片显示的高亮数待现场确认；网页端创建的标注仍只存在于线程表，不写入页面 `data.annotations`，因此分享选择、颜色目录与「批注」计数暂不包含它们（本轮只统一卡片高亮计数）。
+
+### 0.4.3 · 2026-12-08 · 网页阅读器：标注时间线独立成列，目录收起仍可见，进度移出目录
+
+- 原因：用户对照线上页面反馈 `0.4.2` 的时间线与进度都画在目录列内部：圆点贴目录右缘、进度填充覆盖目录文字；期望时间线位于目录右侧的独立竖条上、收起目录后仍然可见，进度显示在那条灰色半透明竖条上而不是盖住目录。
+- 新增与改动：
+  - **独立时间线列（`web/src/DocumentReader.tsx`、`web/src/styles.css`）**：阅读器网格固定插入 28px 的时间线列，四种状态模板改为「[目录 240px] + 28px + 正文 + [标注 360px]」的组合；`.lm-reader-rail` 从目录列内部的绝对定位改为独立网格列，`position: sticky; top: 52px; height: calc(100dvh - 52px)`，半透明灰色底（`color-mix(text 9%)`）与左右分隔线，始终渲染，不再受 `tocOpen` 控制。
+  - **进度显示在时间线条上**：`.lm-reader-rail-progress` 位于独立竖条内部，按全文进度从顶部填充（accent 26% 底色 + 2px 底边），不再覆盖目录列；时间线测量 effect 移除 `tocOpen` 门禁与依赖，目录收起时圆点与进度照常更新。
+  - **圆点与气泡位置**：圆点居中于 28px 竖条；悬停气泡由原先向左改为向右（`left: 24px`，200px 宽）伸入正文区域，靠近底部时仍自动上移。窄屏（≤960px）隐藏该列，避免单列布局被撑成整行横条。
+- 从 `0.4.2` 递增至 `0.4.3`，同步 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json`，重建 `dist` 与 `server/static/`（`index-CUyR_K0H.js`、`index-BcI08ufp.css`）。
+- 验证：`npx tsc --noEmit` 通过；`npm run build`、`npm run build:web` 通过；Vitest **38 个文件、328 项全部通过**；Playwright 真实 Chrome 实测列布局 `toc x=0 w=240`、`rail x=240 w=28`、`main x=268`，目录收起后 `rail x=0` 仍可见、3 个圆点保留、进度 32%，滚到底部进度 100%，点击标注卡跳转与高亮闪烁正常，无控制台报错；截图核对目录列不再被进度覆盖、独立灰色竖条清晰可辨；已同步 `server/static/` 至 `liserverlite` 并重启 `localmark-api.service`，服务 `active`，`/api/health` 正常，线上首页引用 `index-CUyR_K0H.js` / `index-BcI08ufp.css`，脚本含 `lm-reader-rail-track`。
+- 未验证：线上真实长文档中的现场视觉与滚动性能待用户强刷确认；窄屏（≤960px）主动隐藏时间线列，未做移动端替代方案。
+
+### 0.4.2 · 2026-12-08 · 网页阅读器：侧栏标注跳转正文、左侧标注时间线与阅读进度
+
+- 原因：用户反馈点击右侧「标注与 AI 追问」里的高亮不会跳到对应正文；并希望左侧目录列增加标注时间线与彩色小圆点（悬停预览标注内容、点击快速跳转），同时在目录列的灰色背景上显示全文阅读进度。
+- 新增与改动（`web/src/DocumentReader.tsx`、`web/src/styles.css`）：
+  - **侧栏卡片定位正文**：新增 `scrollToMark(threadId, annotationId)`，按 `mark[data-thread-id]` / `mark[data-mark-id]` 查询所有分段，`scrollIntoView({block:"center"})` 滚动到首个分段并给全部分段加 1.5 秒闪烁动画（`lm-mark-flash`）；线程卡片与「笔记」类型的本地标注卡片点击头部都会触发，线程卡片仍保留原有的展开/收起。
+  - **左侧标注时间线**：目录列右缘新增 18px 竖向轨道，每个已渲染高亮一个 8px 圆点，颜色取标注颜色；位置按高亮在正文中的相对高度换算（首段位置，`ResizeObserver` 在字体、图片或正文变化后重算）；悬停或键盘聚焦显示 196px 提示气泡（标注引文，缺引文时退回标题上下文），点击跳到对应高亮；低于 78% 位置的气泡自动上移避免超出列底。
+  - **阅读进度条**：目录列背景新增 `.lm-reader-toc-progress`，高度按全文阅读进度变化（accent 12% 填充 + 左侧 3px 实心竖条 + 底部 2px 分界线）；进度同时兼容「窗口滚动 + 52px 吸顶栏」与「内容容器内滚动」两种布局，滚动、窗口缩放与正文高度变化时用 `requestAnimationFrame` 合并更新。
+- 从 `0.4.1` 递增至 `0.4.2`，同步 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json`，重建 `dist` 与 `server/static/`（`index-yB3VGo1c.js`、`index-BnY8rF6g.css`）。
+- 验证：`npx tsc --noEmit` 通过；`npm run build`、`npm run build:web` 通过；Vitest **38 个文件、328 项全部通过**；用 Playwright + 本地静态服务 + 模拟 API 数据在真实 Chrome 中实测：时间线渲染 3 个圆点、悬停气泡显示「第一次标注的句子」、点击第三张卡片后 `scrollY` 从 0 变为 1050 且高亮出现闪烁、滚到底部进度填充为 100%、无控制台报错，并截图核对目录列填充、圆点分布与跳转后高亮均在视口内；已将 `server/static/` 同步至 `liserverlite` 并重启 `localmark-api.service`，服务 `active`，`/api/health` 返回 `{"ok":true,"service":"localmark-api"}`，线上首页已引用 `index-yB3VGo1c.js` / `index-BnY8rF6g.css`，脚本内含 `lm-reader-rail`。
+- 未验证：线上真实文档（长文、跨段落标注、已清洗版本）中的现场交互与性能待用户强刷后确认；时间线圆点位置按段落相对高度换算，密集标注可能重叠为同一位置。
+
+### 0.4.1 · 2026-12-08 · 网页阅读器：编辑面板可删除高亮、跨段落划词可标注
+
+- 原因：用户反馈网页版标注两处问题：①点击已高亮文字弹出的编辑面板没有删除该高亮的入口；②一次划选跨越多个段落时无法标注，保存后正文看不到高亮。核查确认：编辑面板只有保存/待处理；`renderPlainTextWithThreads` 对含换行的 `quoteText` 直接跳过（`q.includes("\n")`），而跨段落选择经 `Selection.toString()` 必然带换行，因此保存成功但永不渲染。
+- 新增与改动：
+  - **编辑面板删除高亮（`web/src/DocumentReader.tsx`、`web/src/styles.css`）**：编辑面板底栏新增左侧「删除高亮」按钮，线程型高亮调用 `DELETE /api/v1/threads/{id}` 后同步移除本地状态并收起面板；无关联线程的扩展端标注（`local:` 来源）按钮禁用，提示到扩展侧边栏删除（网页端没有删除扩展标注的服务端接口，避免误称已删除）。`.lm-composer-delete` 用 `margin-right: auto` 固定在底栏左侧。
+  - **跨段落高亮渲染（新增 `web/src/quoteMatch.ts`、修改 `web/src/ArticleMarkdown.tsx`）**：新增纯函数 `findQuoteHighlightRanges`，先把引文内所有空白折叠为 `\s+` 做整段宽松匹配；整段匹配失败且引文含换行时，按换行拆成段落片段，分别匹配「切片以首段结尾」（起始段）、「切片以末段开头」（结束段）、「切片整体落在中间段内」（中间整段），从而给首段尾、中间整段和末段头都套上同一线程的 `<mark>`，各段均可点击打开编辑面板。
+  - **测试（`tests/cross-paragraph-highlight.test.ts`）**：新增 7 项单测，覆盖单段匹配、软换行空白差异、首段尾/末段头/中间段、无关段落与过短边界片段不误命中，并用 `renderToStaticMarkup` 验证跨段落线程实际渲染出 3 个可点击 `<mark>`（首段尾、中间整段、末段头各一），未选中段落不套高亮。
+- 从 `0.4.0` 递增至 `0.4.1`，同步 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json`，重建 `dist` 与 `server/static/`（`index-DwxI-00g.js`、`index-Cca7NEGS.css`）。
+- 验证：`npx tsc --noEmit` 通过；`npm run build`、`npm run build:web` 通过；Vitest **38 个文件、328 项全部通过**；已 `rsync` `server/static/` 至 `liserverlite:/opt/apps/localmark/static/` 并重启 `localmark-api.service`，服务 `active`，`/api/health` 返回 `{"ok":true,"service":"localmark-api"}`，线上首页已引用新哈希 `index-DwxI-00g.js` / `index-Cca7NEGS.css`，线上脚本内含「删除高亮」文案。
+- 未验证：真实浏览器中强刷后的现场交互（编辑面板删除按钮、跨段落划线保存后三段都显示高亮且可点击）待用户确认；扩展端标注无法在网页删除属当前设计限制。
 
 ### 0.4.0 · 2026-12-08 · 首个 0.4 版本：汇总 0.3.78–0.3.85 未提交功能并升级版本
 
