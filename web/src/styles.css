@@ -1870,6 +1870,24 @@ button {
   background: var(--fab-panel-bg);
   backdrop-filter: blur(12px);
   border-bottom: 1px solid var(--border);
+  transition: transform 0.22s ease, opacity 0.22s ease;
+}
+
+.lm-reader-shell.topbar-hidden .lm-reader-topbar {
+  transform: translateY(-105%);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.lm-reader-shell.topbar-hidden .lm-reader-toc,
+.lm-reader-shell.topbar-hidden .lm-reader-threads {
+  top: 0;
+  height: 100dvh;
+}
+
+.lm-reader-shell.topbar-hidden .lm-reader-rail {
+  top: 0;
+  height: 100dvh;
 }
 
 .lm-reader-topbar-left,
@@ -1962,20 +1980,20 @@ button {
 .lm-reader-grid {
   flex: 1;
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
+  grid-template-columns: 14px minmax(0, 1fr);
   min-height: calc(100dvh - 52px);
 }
 
 .lm-reader-grid.has-toc {
-  grid-template-columns: 240px minmax(0, 1fr);
+  grid-template-columns: 240px 14px minmax(0, 1fr);
 }
 
 .lm-reader-grid.has-threads {
-  grid-template-columns: minmax(0, 1fr) 360px;
+  grid-template-columns: 14px minmax(0, 1fr) 360px;
 }
 
 .lm-reader-grid.has-toc.has-threads {
-  grid-template-columns: 240px minmax(0, 1fr) 360px;
+  grid-template-columns: 240px 14px minmax(0, 1fr) 360px;
 }
 
 .lm-reader-toc,
@@ -2004,6 +2022,111 @@ button {
   font-size: 13px;
   font-weight: 600;
   border-bottom: 1px solid var(--border);
+}
+
+/* Annotation timeline rail between the TOC column and the article */
+.lm-reader-rail {
+  position: sticky;
+  top: 52px;
+  align-self: start;
+  height: calc(100dvh - 52px);
+  min-height: 240px;
+  background: color-mix(in srgb, var(--text) 9%, transparent);
+  border-left: 1px solid var(--border);
+  border-right: 1px solid var(--border);
+  z-index: 6;
+}
+
+.lm-reader-rail-progress {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  pointer-events: none;
+  background: color-mix(in srgb, var(--accent) 26%, transparent);
+  border-bottom: 2px solid color-mix(in srgb, var(--accent) 75%, transparent);
+  transition: height 0.15s linear;
+}
+
+.lm-reader-rail-track {
+  position: absolute;
+  inset: 0;
+}
+
+.lm-rail-dot {
+  position: absolute;
+  left: 50%;
+  width: 8px;
+  height: 8px;
+  padding: 0;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  border: 1px solid color-mix(in srgb, var(--bg) 70%, transparent);
+  background: var(--dot-color, #f2c744);
+  cursor: pointer;
+  opacity: 0.92;
+  transition: transform 0.12s ease, opacity 0.12s ease;
+}
+
+.lm-rail-dot:hover,
+.lm-rail-dot:focus-visible {
+  transform: translate(-50%, -50%) scale(1.5);
+  opacity: 1;
+  outline: none;
+}
+
+.lm-rail-tip {
+  position: absolute;
+  left: 16px;
+  width: 200px;
+  transform: translateY(-50%);
+  display: flex;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.28);
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text);
+  pointer-events: none;
+  z-index: 7;
+}
+
+.lm-rail-tip.align-bottom {
+  transform: translateY(-100%);
+}
+
+.lm-rail-tip-color {
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  margin-top: 4px;
+  border-radius: 50%;
+}
+
+.lm-rail-tip-text {
+  display: -webkit-box;
+  -webkit-line-clamp: 5;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+@keyframes lm-mark-flash-kf {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--mark-color) 70%, transparent);
+  }
+  30% {
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--mark-color) 55%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+mark.lm-mark-flash {
+  animation: lm-mark-flash-kf 1.4s ease-out;
 }
 
 .lm-reader-toc-list {
@@ -2381,6 +2504,9 @@ button {
   justify-content: flex-end;
   gap: 8px;
 }
+.lm-composer-delete {
+  margin-right: auto;
+}
 .lm-composer-ai-btn {
   padding: 5px 11px;
   border-radius: 6px;
@@ -2443,6 +2569,7 @@ button {
 }
 
 @media (max-width: 960px) {
+  .lm-reader-grid,
   .lm-reader-grid.has-toc,
   .lm-reader-grid.has-threads,
   .lm-reader-grid.has-toc.has-threads {
@@ -2455,6 +2582,9 @@ button {
     max-height: 45dvh;
     border: 0;
     border-bottom: 1px solid var(--border);
+  }
+  .lm-reader-rail {
+    display: none;
   }
   .lm-reader-main {
     padding: 16px 16px 48px;

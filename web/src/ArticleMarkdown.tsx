@@ -1,5 +1,6 @@
 import React, { useMemo, useRef, useState } from "react";
 import { colorInfo, type Annotation, type Color, type VideoMark } from "../../src/model";
+import { findQuoteHighlightRanges } from "./quoteMatch";
 
 export type ThreadHighlightItem = {
   id: string;
@@ -366,11 +367,8 @@ function renderPlainTextWithThreads(
   type Hit = { start: number; end: number; thread: ThreadHighlightItem };
   const hits: Hit[] = [];
   for (const t of ctx.threads) {
-    const q = (t.quoteText || "").trim();
-    if (q.length < 2 || q.includes("\n")) continue;
-    const pos = slice.indexOf(q);
-    if (pos >= 0) {
-      hits.push({ start: pos, end: pos + q.length, thread: t });
+    for (const range of findQuoteHighlightRanges(slice, t.quoteText || "")) {
+      hits.push({ ...range, thread: t });
     }
   }
   if (!hits.length) return slice;

@@ -62,6 +62,16 @@ type EditDraft = {
   left: number;
 };
 
+type RailMark = {
+  key: string;
+  threadId: string | null;
+  annotationId: string;
+  quote: string;
+  headingContext: string;
+  color: string;
+  percent: number;
+};
+
 const EDIT_PANEL_WIDTH = 320;
 
 function panelPosition(el?: HTMLElement): { top: number; left: number } {
@@ -185,6 +195,13 @@ export function DocumentReader({
   );
   const [activeHeadingId, setActiveHeadingId] = useState<string>(toc[0]?.id ?? "");
 
+  // Topbar auto-hide: hidden while reading, revealed when the pointer nears the top
+  const [topbarVisible, setTopbarVisible] = useState(
+    () => !window.matchMedia("(hover: hover)").matches,
+  );
+  const topbarRef = useRef<HTMLDivElement | null>(null);
+  const topbarHideTimer = useRef<number | null>(null);
+
   // Markdown Reader compatible style & toggle settings
   const [readerToggles, setReaderToggles] = useState<ReaderToggleSettings>(() =>
     loadReaderToggleSettings(),
@@ -210,11 +227,18 @@ export function DocumentReader({
 
   const [editDraft, setEditDraft] = useState<EditDraft | null>(null);
   const [editingSaving, setEditingSaving] = useState(false);
+  const [editDeleting, setEditDeleting] = useState(false);
 
   const contentRef = useRef<HTMLDivElement | null>(null);
+  const mainRef = useRef<HTMLElement | null>(null);
   const composerInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const draftPanelRef = useRef<HTMLDivElement | null>(null);
   const editPanelRef = useRef<HTMLDivElement | null>(null);
   const editInputRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const [readProgress, setReadProgress] = useState(0);
+  const [railMarks, setRailMarks] = useState<RailMark[]>([]);
+  const [hoverRail, setHoverRail] = useState<RailMark | null>(null);
 
   useEffect(() => {
     try {
@@ -246,6 +270,61 @@ export function DocumentReader({
     return () => document.removeEventListener("mousedown", onDocClick);
   }, [settingsMenuOpen, versionMenuOpen]);
 
+  const revealTopbar = useCallback(() => {
+    if (topbarHideTimer.current !== null) {
+      window.clearTimeout(topbarHideTimer.current);
+      topbarHideTimer.current = null;
+    }
+    setTopbarVisible(true);
+  }, []);
+
+  const hideTopbarSoon = useCallback(() => {
+    if (settingsMenuOpen || versionMenuOpen) return;
+    if (topbarHideTimer.current !== null) window.clearTimeout(topbarHideTimer.current);
+    topbarHideTimer.current = window.setTimeout(() => {
+      topbarHideTimer.current = null;
+      setTopbarVisible(false);
+    }, 420);
+  }, [settingsMenuOpen, versionMenuOpen]);
+
+  useEffect(() => {
+    if (settingsMenuOpen || versionMenuOpen) revealTopbar();
+  }, [settingsMenuOpen, versionMenuOpen, revealTopbar]);
+
+  useEffect(() => {
+    if (!window.matchMedia("(hover: hover)").matches) return;
+    const onPointerMove = (e: PointerEvent) => {
+      if (e.clientY <= 36) revealTopbar();
+      else if (e.clientY > 96) hideTopbarSoon();
+    };
+    const onFocusIn = (e: FocusEvent) => {
+      if (topbarRef.current?.contains(e.target as Node)) revealTopbar();
+    };
+    const onFocusOut = (e: FocusEvent) => {
+      if (
+        topbarRef.current?.contains(e.target as Node) &&
+        !topbarRef.current?.contains(e.relatedTarget as Node)
+      ) {
+        hideTopbarSoon();
+      }
+    };
+    window.addEventListener("pointermove", onPointerMove, { passive: true });
+    document.addEventListener("focusin", onFocusIn);
+    document.addEventListener("focusout", onFocusOut);
+    return () => {
+      window.removeEventListener("pointermove", onPointerMove);
+      document.removeEventListener("focusin", onFocusIn);
+      document.removeEventListener("focusout", onFocusOut);
+    };
+  }, [revealTopbar, hideTopbarSoon]);
+
+  useEffect(
+    () => () => {
+      if (topbarHideTimer.current !== null) window.clearTimeout(topbarHideTimer.current);
+    },
+    [],
+  );
+
   const readerCssVars = useMemo(
     () => buildReaderStyleVars(readerToggles, readerStyle) as React.CSSProperties,
     [readerToggles, readerStyle],
@@ -257,8 +336,9 @@ export function DocumentReader({
     if (readerToggles.rainbowHeadingColors) cls.push("rainbow-headings");
     if (readerToggles.showContentNumbers) cls.push("show-content-numbers");
     if (readerToggles.showTocNumbers) cls.push("show-toc-numbers");
+    if (!topbarVisible) cls.push("topbar-hidden");
     return cls.join(" ");
-  }, [readerToggles]);
+  }, [readerToggles, topbarVisible]);
 
   const stepFontScale = (delta: number) => {
     setReaderToggles((prev) => {
@@ -609,6 +689,30 @@ export function DocumentReader({
     }
   };
 
+  const scrollToMark = (threadId: string | null, annotationId?: string) => {
+    const wrap = contentRef.current;
+    if (!wrap) return;
+    const esc = (value: string) =>
+      typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(value) : value;
+    const selector = threadId
+      ? `mark[data-thread-id="${esc(threadId)}"]`
+      : annotationId
+        ? `mark[data-mark-id="${esc(annotationId)}"]`
+        : "";
+    if (!selector) return;
+    const segments = Array.from(wrap.querySelectorAll<HTMLElement>(selector));
+    if (segments.length === 0) return;
+    segments[0].scrollIntoView({ behavior: "smooth", block: "center" });
+    for (const segment of segments) {
+      segment.classList.remove("lm-mark-flash");
+      void segment.offsetWidth;
+      segment.classList.add("lm-mark-flash");
+    }
+    window.setTimeout(() => {
+      for (const segment of segments) segment.classList.remove("lm-mark-flash");
+    }, 1500);
+  };
+
   const linkedAnnotationIds = useMemo(() => {
     const s = new Set<string>();
     for (const t of threads) {
@@ -653,6 +757,114 @@ export function DocumentReader({
     }
     return out;
   }, [detail.data, linkedAnnotationIds]);
+
+  // Reading progress of the article (shown on the TOC column background)
+  useEffect(() => {
+    const main = mainRef.current;
+    const wrap = contentRef.current;
+    if (!main || !wrap) return;
+    let frame = 0;
+    const clamp = (value: number) => Math.min(1, Math.max(0, value));
+    const update = () => {
+      frame = 0;
+      const innerScroll = main.scrollHeight > main.clientHeight + 8;
+      if (innerScroll) {
+        const max = main.scrollHeight - main.clientHeight;
+        setReadProgress(max > 8 ? clamp(main.scrollTop / max) : 0);
+        return;
+      }
+      // Window scrolling with the 52px sticky topbar: progress through the article body
+      const articleTop = wrap.getBoundingClientRect().top + window.scrollY;
+      const start = articleTop - 52;
+      const visible = Math.max(120, window.innerHeight - 52);
+      const max = Math.max(1, wrap.offsetHeight - visible);
+      setReadProgress(clamp((window.scrollY - start) / max));
+    };
+    const schedule = () => {
+      if (!frame) frame = window.requestAnimationFrame(update);
+    };
+    update();
+    main.addEventListener("scroll", schedule, { passive: true });
+    window.addEventListener("scroll", schedule, { passive: true });
+    window.addEventListener("resize", schedule);
+    const observer = new ResizeObserver(schedule);
+    observer.observe(wrap);
+    return () => {
+      main.removeEventListener("scroll", schedule);
+      window.removeEventListener("scroll", schedule);
+      window.removeEventListener("resize", schedule);
+      observer.disconnect();
+      if (frame) window.cancelAnimationFrame(frame);
+    };
+  }, [detail.pageId, markdown]);
+
+  // Map every rendered highlight to a vertical position for the annotation rail
+  useEffect(() => {
+    const main = mainRef.current;
+    const wrap = contentRef.current;
+    if (!main || !wrap) return;
+    let frame = 0;
+    const measure = () => {
+      frame = 0;
+      const wrapRect = wrap.getBoundingClientRect();
+      const total = Math.max(1, wrap.offsetHeight);
+      const percentOf = (el: HTMLElement) => {
+        const rect = el.getBoundingClientRect();
+        return Math.min(99.5, Math.max(0.5, ((rect.top - wrapRect.top) / total) * 100));
+      };
+      const byThread = new Map<string, HTMLElement>();
+      const byMark = new Map<string, HTMLElement>();
+      wrap.querySelectorAll<HTMLElement>("mark[data-thread-id], mark[data-mark-id]").forEach((el) => {
+        const threadId = el.dataset.threadId;
+        if (threadId && !byThread.has(threadId)) byThread.set(threadId, el);
+        const markId = el.dataset.markId;
+        if (markId && !byMark.has(markId)) byMark.set(markId, el);
+      });
+      const items: RailMark[] = [];
+      for (const t of displayThreads) {
+        const el = byThread.get(t.id);
+        if (!el) continue;
+        items.push({
+          key: `t:${t.id}`,
+          threadId: t.id,
+          annotationId: t.annotationId,
+          quote: t.quoteText || "",
+          headingContext: t.headingContext || "",
+          color: t.color || "yellow",
+          percent: percentOf(el),
+        });
+      }
+      for (const m of unlinkedLocalMarks) {
+        const el = byMark.get(m.id);
+        if (!el) continue;
+        items.push({
+          key: `m:${m.id}`,
+          threadId: null,
+          annotationId: m.id,
+          quote: m.text || "",
+          headingContext: m.headingContext || "",
+          color: m.color || "yellow",
+          percent: percentOf(el),
+        });
+      }
+      items.sort((a, b) => a.percent - b.percent);
+      setRailMarks(items);
+    };
+    const schedule = () => {
+      if (!frame) frame = window.requestAnimationFrame(measure);
+    };
+    schedule();
+    const observer = new ResizeObserver(schedule);
+    observer.observe(wrap);
+    window.addEventListener("resize", schedule);
+    const settle = window.setTimeout(schedule, 600);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", schedule);
+      window.clearTimeout(settle);
+      if (frame) window.cancelAnimationFrame(frame);
+    };
+  }, [markdown, displayThreads, unlinkedLocalMarks]);
 
   const handlePromoteLocalMark = async (
     mark: { id: string; text: string; note: string; color: string; headingContext: string },
@@ -747,6 +959,25 @@ export function DocumentReader({
     }
   };
 
+  const handleDeleteEdit = async () => {
+    if (!editDraft || editingSaving || editDeleting) return;
+    const threadId = editDraft.threadId;
+    if (!threadId) return;
+    setEditDeleting(true);
+    setThreadsError("");
+    try {
+      await webApi.deleteThread(threadId);
+      setThreads((prev) => prev.filter((t) => t.id !== threadId));
+      if (expandedThreadId === threadId) setExpandedThreadId(null);
+      setEditDraft(null);
+      onThreadsChanged?.();
+    } catch (err) {
+      setThreadsError(err instanceof Error ? err.message : "删除高亮失败");
+    } finally {
+      setEditDeleting(false);
+    }
+  };
+
   useEffect(() => {
     if (!editDraft) return;
     const onPointerDown = (e: MouseEvent) => {
@@ -757,6 +988,19 @@ export function DocumentReader({
     document.addEventListener("mousedown", onPointerDown, true);
     return () => document.removeEventListener("mousedown", onPointerDown, true);
   }, [editDraft]);
+
+  // 划词后弹出的新建标注面板：点击面板以外的任何位置都要收起，避免遮挡正文。
+  useEffect(() => {
+    if (!draft) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (savingDraft) return;
+      const panel = draftPanelRef.current;
+      if (panel && e.target instanceof Node && panel.contains(e.target)) return;
+      setDraft(null);
+    };
+    document.addEventListener("mousedown", onPointerDown, true);
+    return () => document.removeEventListener("mousedown", onPointerDown, true);
+  }, [draft, savingDraft]);
 
   useEffect(() => {
     if (editDraft) setTimeout(() => editInputRef.current?.focus(), 0);
@@ -783,7 +1027,12 @@ export function DocumentReader({
 
   return (
     <div className={shellClassName} style={readerCssVars}>
-      <header className="lm-reader-topbar">
+      <header
+        className="lm-reader-topbar"
+        ref={topbarRef}
+        onMouseEnter={revealTopbar}
+        onMouseLeave={hideTopbarSoon}
+      >
         <div className="lm-reader-topbar-left">
           <button type="button" className="lm-reader-btn" onClick={onBack}>
             返回列表
@@ -1149,7 +1398,51 @@ export function DocumentReader({
           </aside>
         )}
 
-        <main className="lm-reader-main report-content" onMouseUp={handleContentMouseUp}>
+        <div className="lm-reader-rail" aria-label="标注时间线与阅读进度">
+          <div
+            className="lm-reader-rail-progress"
+            style={{ height: `${Math.round(readProgress * 100)}%` }}
+            aria-hidden="true"
+          />
+          <div className="lm-reader-rail-track">
+            {railMarks.map((m) => (
+              <button
+                key={m.key}
+                type="button"
+                className="lm-rail-dot"
+                style={
+                  {
+                    top: `${m.percent}%`,
+                    "--dot-color": safeHex(m.color),
+                  } as React.CSSProperties
+                }
+                aria-label={`跳转到标注：${(m.quote || m.headingContext).slice(0, 40)}`}
+                onMouseEnter={() => setHoverRail(m)}
+                onMouseLeave={() => setHoverRail((cur) => (cur?.key === m.key ? null : cur))}
+                onFocus={() => setHoverRail(m)}
+                onBlur={() => setHoverRail((cur) => (cur?.key === m.key ? null : cur))}
+                onClick={() => scrollToMark(m.threadId, m.annotationId)}
+              />
+            ))}
+            {hoverRail && (
+              <div
+                className={`lm-rail-tip${hoverRail.percent > 78 ? " align-bottom" : ""}`}
+                style={{ top: `${hoverRail.percent}%` }}
+                role="tooltip"
+              >
+                <span
+                  className="lm-rail-tip-color"
+                  style={{ background: safeHex(hoverRail.color) }}
+                />
+                <span className="lm-rail-tip-text">
+                  {hoverRail.quote || hoverRail.headingContext || "（无引文）"}
+                </span>
+              </div>
+            )}
+          </div>
+        </div>
+
+        <main className="lm-reader-main report-content" onMouseUp={handleContentMouseUp} ref={mainRef}>
           <div className="lm-reader-article-wrap" ref={contentRef}>
             {detail.sourcePath && (
               <div className="lm-reader-path-bar">
@@ -1234,7 +1527,10 @@ export function DocumentReader({
                     >
                       <div
                         className="lm-thread-head"
-                        onClick={() => setExpandedThreadId(isOpen ? null : t.id)}
+                        onClick={() => {
+                          scrollToMark(t.id, t.annotationId);
+                          setExpandedThreadId(isOpen ? null : t.id);
+                        }}
                       >
                         <div className="lm-thread-meta">
                           <span className={`lm-thread-status status-${t.status}`}>
@@ -1357,7 +1653,11 @@ export function DocumentReader({
                       className="lm-thread-card status-note"
                       style={{ "--thread-color": hex } as React.CSSProperties}
                     >
-                      <div className="lm-thread-head">
+                      <div
+                        className="lm-thread-head"
+                        title="定位到正文中的高亮"
+                        onClick={() => scrollToMark(null, m.id)}
+                      >
                         <div className="lm-thread-meta">
                           <span className="lm-thread-status status-note">笔记</span>
                           <span className="lm-thread-heading">{m.headingContext}</span>
@@ -1508,8 +1808,21 @@ export function DocumentReader({
           <div className="lm-composer-footer">
             <button
               type="button"
+              className="lm-reader-btn danger lm-composer-delete"
+              disabled={editingSaving || editDeleting || !editDraft.threadId}
+              title={
+                editDraft.threadId
+                  ? "删除这条高亮与批注"
+                  : "该高亮来自扩展端标注，请到扩展侧边栏删除"
+              }
+              onClick={() => void handleDeleteEdit()}
+            >
+              {editDeleting ? "删除中…" : "删除高亮"}
+            </button>
+            <button
+              type="button"
               className="lm-reader-btn primary"
-              disabled={editingSaving}
+              disabled={editingSaving || editDeleting}
               onClick={() => void handleSaveEdit()}
             >
               {editingSaving ? "保存中…" : "保存"}
@@ -1517,7 +1830,7 @@ export function DocumentReader({
             <button
               type="button"
               className="lm-composer-ai-btn"
-              disabled={editingSaving}
+              disabled={editingSaving || editDeleting}
               title="保存并交给 AI 解答（Cmd/Ctrl+Enter）"
               onClick={() => void handleSaveEdit({ needAi: true })}
             >
@@ -1529,6 +1842,7 @@ export function DocumentReader({
 
       {draft && (
         <div
+          ref={draftPanelRef}
           className="lm-selection-composer"
           style={{ top: `${draft.top}px`, left: `${draft.left}px` }}
           onMouseDown={(e) => e.stopPropagation()}
