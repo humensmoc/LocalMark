@@ -1,4 +1,37 @@
-import type { Page, Taxonomy } from "./model";
+import type { Page, PageThreadStats, Taxonomy } from "./model";
+
+export type CloudThreadStatus = "note" | "open" | "pending_review" | "resolved";
+
+export type CloudThreadReply = {
+  id: string;
+  threadId: string;
+  parentReplyId: string | null;
+  role: "user" | "assistant";
+  bodyMarkdown: string;
+  modelName: string;
+  createdAt: number;
+};
+
+export type CloudAnnotationThread = {
+  id: string;
+  pageId: string;
+  pageTitle: string;
+  pageUrl: string;
+  pageSourceType: string;
+  pageSourcePath: string;
+  annotationId: string;
+  quoteText: string;
+  headingContext: string;
+  color: string;
+  question: string;
+  needAi: boolean;
+  status: CloudThreadStatus;
+  createdAt: number;
+  updatedAt: number;
+  replies: CloudThreadReply[];
+};
+
+export type CloudThreadStatsMap = Record<string, PageThreadStats>;
 
 export const DEFAULT_CLOUD_SERVER = "https://localmark.humensmoc.com";
 export const CLOUD_AUTH_STORAGE_KEY = "cloudAuth";
@@ -271,5 +304,52 @@ export class RemoteApiStore implements PageStore {
     } = {},
   ): Promise<{ id: string; token: string; sharePath: string; shareUrl: string }> {
     return this.requestJson("POST", "/api/shares", { pageId, ...options });
+  }
+
+  listThreads(params?: {
+    pageId?: string;
+    status?: string;
+    limit?: number;
+  }): Promise<{ threads: CloudAnnotationThread[]; total: number; limit: number; offset: number }> {
+    const qs = new URLSearchParams();
+    if (params?.pageId) qs.set("page_id", params.pageId);
+    if (params?.status) qs.set("status", params.status);
+    if (params?.limit) qs.set("limit", String(params.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return this.requestJson("GET", `/api/v1/threads${suffix}`);
+  }
+
+  getThreadStats(): Promise<{ stats: CloudThreadStatsMap }> {
+    return this.requestJson("GET", "/api/v1/threads/stats");
+  }
+
+  createThread(payload: {
+    pageId: string;
+    annotationId?: string;
+    quoteText: string;
+    headingContext?: string;
+    color?: string;
+    question: string;
+    needAi: boolean;
+  }): Promise<CloudAnnotationThread> {
+    return this.requestJson("POST", "/api/v1/threads", payload);
+  }
+
+  addThreadReply(
+    threadId: string,
+    payload: { role: "user" | "assistant"; bodyMarkdown: string; modelName?: string },
+  ): Promise<{ reply: CloudThreadReply; thread: CloudAnnotationThread }> {
+    return this.requestJson("POST", `/api/v1/threads/${encodeURIComponent(threadId)}/replies`, payload);
+  }
+
+  patchThread(
+    threadId: string,
+    payload: { status?: CloudThreadStatus; question?: string; color?: string; needAi?: boolean },
+  ): Promise<CloudAnnotationThread> {
+    return this.requestJson("PATCH", `/api/v1/threads/${encodeURIComponent(threadId)}`, payload);
+  }
+
+  deleteThread(threadId: string): Promise<{ ok: boolean; id: string }> {
+    return this.requestJson("DELETE", `/api/v1/threads/${encodeURIComponent(threadId)}`);
   }
 }

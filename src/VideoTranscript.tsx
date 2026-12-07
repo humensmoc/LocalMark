@@ -14,6 +14,7 @@ import { TranscriptParagraphs } from "./TranscriptParagraphs";
 import { transcriptMatches } from "./transcript-search";
 import { request } from "./protocol";
 import { colorInfo, highlightPalette, initialHighlightColor, type Color, type Library, type VideoCueRef, type VideoMark } from "./model";
+import type { CloudAnnotationThread } from "./cloud-store";
 import { cueForTime, markCueRange, videoCueRef, videoMarkLabel, videoMarksForPage, videoPageUrl } from "./video-marks";
 import { ScreenshotImage } from "./ScreenshotImage";
 import { downloadTranscript } from "./transcript-download";
@@ -95,7 +96,8 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
     [asrError, setAsrError] = useState(""),
     [cleanBusy, setCleanBusy] = useState(false),
     [cleanStage, setCleanStage] = useState(""),
-    [cleanedHover, setCleanedHover] = useState<{ sentence: CleanedSentence; x: number; y: number } | null>(null);
+    [cleanedHover, setCleanedHover] = useState<{ sentence: CleanedSentence; x: number; y: number } | null>(null),
+    [pageThreads, setPageThreads] = useState<CloudAnnotationThread[]>([]);
   const cleanedHoverShowTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const cleanedHoverHideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const generation = useRef(0),
@@ -124,6 +126,13 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
     deepLinkDone = useRef(false);
   const pageUrl = videoPageUrl(target);
   const page = library ? Object.values(library.entries).find(entry => entry.page.url === pageUrl)?.page : undefined;
+  const threadByMarkId = useMemo(() => {
+    const map = new Map<string, CloudAnnotationThread>();
+    for (const t of pageThreads) {
+      if (t.annotationId) map.set(t.annotationId, t);
+    }
+    return map;
+  }, [pageThreads]);
   const marks = videoMarksForPage(page, target.key);
   const subtitleMarks = marks.filter((m) => m.trackId !== "deepseek-article");
   const articleMarks = marks.filter((m) => m.trackId === "deepseek-article");
@@ -222,6 +231,27 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
     try { setLibrary(await request({ type: "snapshot" })); }
     catch (error) { setMarkError(String(error)); }
   }
+  async function loadPageThreads(pid?: string) {
+    const targetPageId = pid ?? page?.id;
+    if (!targetPageId || !chrome.runtime?.sendMessage) {
+      setPageThreads([]);
+      return;
+    }
+    try {
+      const resp = await chrome.runtime.sendMessage({
+        type: "cloud-threads-list",
+        pageId: targetPageId,
+      });
+      if (alive.current && resp?.ok && Array.isArray(resp.data?.threads)) {
+        setPageThreads(resp.data.threads as CloudAnnotationThread[]);
+      }
+    } catch {
+      // Ignore offline/unauthenticated
+    }
+  }
+  useEffect(() => {
+    void loadPageThreads(page?.id);
+  }, [page?.id]);
   async function loadWorkbenchCache() {
     if (!chrome.runtime?.sendMessage) return;
     try {
@@ -345,6 +375,7 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
       sendResponse: (resp?: unknown) => void,
     ) => {
       if (message?.type === "changed") void loadMarks();
+      if (message?.type === "threads-changed") void loadPageThreads();
       if (message?.type === "video-workbench-changed" && (!message.videoKey || message.videoKey === target.key)) {
         void loadWorkbenchCache();
         void chrome.runtime
@@ -855,8 +886,9 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
     setDraft({ id: mark.id, old: mark, kind: mark.kind, time: mark.time, trackId: mark.trackId,
       from: mark.from, to: mark.to, text: mark.text, note: mark.note, color: mark.color, x, y, expanded: true });
   }
-  async function saveDraft(color?: Color) {
+  async function saveDraft(color?: Color, options?: { needAi?: boolean }) {
     if (!draft || markBusy) return;
+    const needAi = Boolean(options?.needAi);
     setMarkBusy(true); setMarkError("");
     try {
       const next = await request({ type: "video-save", videoKey: target.key, url: pageUrl,
@@ -864,7 +896,31 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
           expectedMark: draft.old ? JSON.stringify(draft.old) : undefined, kind: draft.kind, time: draft.time,
           trackId: draft.trackId, from: draft.from, to: draft.to, text: draft.text,
           note: draft.note, color: color ?? draft.color } });
-      setLibrary(next); setDraft(null);
+      setLibrary(next);
+      if (needAi) {
+        const savedPage = Object.values(next.entries).find((e) => e.page.url === pageUrl)?.page;
+        const savedMarks = savedPage?.videoMarks ?? [];
+        const savedMark = draft.id
+          ? savedMarks.find((m) => m.id === draft.id)
+          : savedMarks[savedMarks.length - 1];
+        if (savedPage) {
+          const aiResp = await chrome.runtime.sendMessage({
+            type: "cloud-thread-ask",
+            pageId: savedPage.id,
+            url: pageUrl,
+            annotationId: savedMark?.id ?? draft.id ?? "",
+            quoteText: draft.text,
+            headingContext: draft.time > 0 ? `时间点 ${subtitleTime(draft.time)}` : "",
+            color: color ?? draft.color,
+            question: draft.note.trim(),
+            needAi: true,
+            videoKey: target.key,
+          });
+          if (!aiResp?.ok) throw Error(aiResp?.error || "提交 AI 待处理失败。");
+          void loadPageThreads(savedPage.id);
+        }
+      }
+      setDraft(null);
       const rootNode = panelRef.current?.getRootNode() as (ShadowRoot & { getSelection?: () => Selection | null }) | undefined;
       rootNode?.getSelection?.()?.removeAllRanges();
       window.getSelection()?.removeAllRanges();
@@ -998,12 +1054,22 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
       const hiEnd = Math.min(sEnd, m.end);
       if (hiStart >= hiEnd) continue;
       if (hiStart > cursor) nodes.push(p.text.slice(cursor, hiStart));
+      const threadStatus = threadByMarkId.get(m.mark.id)?.status;
+      const aiClass = threadStatus === "open" ? " ai-open" : threadStatus === "pending_review" ? " ai-review" : "";
       nodes.push(
         <mark
           key={`${m.mark.id}:${hiStart}`}
-          className="cleaned-mark"
+          className={`cleaned-mark${aiClass}`}
           style={{ background: colorInfo(m.mark.color).hex }}
-          title={m.mark.note ? `${m.mark.note}（点击编辑标注）` : "点击编辑或删除标注"}
+          title={
+            threadStatus === "pending_review"
+              ? `${m.mark.note ? `${m.mark.note} · ` : ""}AI 已回复（待我验收，点击编辑或在侧栏查看）`
+              : threadStatus === "open"
+                ? `${m.mark.note ? `${m.mark.note} · ` : ""}待 AI 回复（点击编辑）`
+                : m.mark.note
+                  ? `${m.mark.note}（点击编辑标注）`
+                  : "点击编辑或删除标注"
+          }
           onClick={(e) => {
             e.stopPropagation();
             editMark(m.mark, e.clientX, e.clientY);
@@ -1633,11 +1699,34 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
           <button type="button" aria-label="关闭标注窗" disabled={markBusy} onClick={() => setDraft(null)}><Icon name="close" size={15} /></button>
         </div>
         <div className="video-editor-input">
-          <textarea ref={draftInput} aria-label="批注" rows={1} maxLength={100000} placeholder="写下你的想法…"
+          <textarea ref={draftInput} aria-label="批注" rows={1} maxLength={100000} placeholder="写下想法或向 AI 提问（Enter 保存，Cmd/Ctrl+Enter 待处理）…"
             value={draft.note} onFocus={() => setDraft(current => current ? { ...current, expanded: true } : current)}
             onChange={event => setDraft(current => current ? { ...current, note: event.target.value, expanded: true } : current)}
-            onKeyDown={event => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) { event.preventDefault(); void saveDraft(); } }} />
-          {draft.expanded && <button type="button" disabled={markBusy} onClick={() => void saveDraft()}>保存</button>}
+            onKeyDown={event => {
+              if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+                event.preventDefault(); void saveDraft(undefined, { needAi: true });
+              } else if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+                event.preventDefault(); void saveDraft();
+              }
+            }} />
+          {draft.expanded && (
+            <div className="video-editor-actions">
+              <button type="button" className="video-editor-save" disabled={markBusy} onClick={() => void saveDraft()}>保存</button>
+              <button type="button" className="video-editor-ai" disabled={markBusy}
+                title="保存并交给 AI 解答（Cmd/Ctrl+Enter）"
+                onClick={() => void saveDraft(undefined, { needAi: true })}>待处理</button>
+            </div>
+          )}
+          {draft.id && threadByMarkId.get(draft.id) && (() => {
+            const t = threadByMarkId.get(draft.id!)!;
+            const label = t.status === "open" ? "待 AI 回复" : t.status === "pending_review" ? "待我验收" : t.status === "resolved" ? "已解决" : "笔记";
+            return (
+              <div className="video-editor-thread-status">
+                <span className={`video-editor-thread-pill status-${t.status}`}>{label}</span>
+                <span>{t.replies.length > 0 ? `${t.replies.length} 条回复 · 在侧栏查看` : "可在侧栏查看进度"}</span>
+              </div>
+            );
+          })()}
         </div>
       </div>}
       <div

@@ -446,6 +446,23 @@ export class Painter {
     for (const color of this.colors)
       api.set("wc-note-" + this.colorName(color), new H(...(comments.get(color) ?? [])));
   }
+  updateThreadIndicators(statusByMarkId: Map<string, string>) {
+    const api = (CSS as unknown as { highlights?: Registry }).highlights,
+      H = (window as unknown as { Highlight?: HighlightCtor }).Highlight;
+    if (!api || !H || !this.visible) return;
+    const openRanges: Range[] = [];
+    const reviewRanges: Range[] = [];
+    for (const [id, status] of statusByMarkId) {
+      const exact = this.allRanges.get(id);
+      if (!exact?.length) continue;
+      if (status === "open") openRanges.push(...exact);
+      else if (status === "pending_review") reviewRanges.push(...exact);
+    }
+    if (openRanges.length) api.set("wc-ai-open", new H(...openRanges));
+    else api.delete("wc-ai-open");
+    if (reviewRanges.length) api.set("wc-ai-review", new H(...reviewRanges));
+    else api.delete("wc-ai-review");
+  }
   hit(x: number, y: number) {
     const hits: string[] = [];
     if (!this.visible) return hits;
@@ -498,6 +515,8 @@ export class Painter {
       api?.delete("wc-note-" + this.colorName(c));
     }
     api?.delete("wc-focus");
+    api?.delete("wc-ai-open");
+    api?.delete("wc-ai-review");
     if (this.colorSheet) document.adoptedStyleSheets = document.adoptedStyleSheets.filter(sheet => sheet !== this.colorSheet);
   }
 }

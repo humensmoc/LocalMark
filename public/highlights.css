@@ -32,3 +32,11 @@
 ::highlight(wc-note-blue) { text-decoration: underline wavy #237cad; }
 ::highlight(wc-note-pink) { text-decoration: underline wavy #b94786; }
 ::highlight(wc-note-purple) { text-decoration: underline wavy #8259b8; }
+::highlight(wc-ai-open) {
+  text-decoration: underline dashed #f59e0b;
+  text-underline-offset: 2px;
+}
+::highlight(wc-ai-review) {
+  text-decoration: underline solid #10b981;
+  text-underline-offset: 2px;
+}

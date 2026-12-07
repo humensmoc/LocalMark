@@ -6,16 +6,34 @@ import {
   DEFAULT_CATEGORIES,
   canonicalUrl,
   emptyLibrary,
+  inferPageContentStage,
+  inferPageSourceType,
   textLink,
   compareMarks,
   resolvePageOpenUrl,
   type Library,
   type Mark,
   type Page,
+  type PageThreadStats,
   type VideoMark,
 } from "./model";
-import { CLOUD_AUTH_STORAGE_KEY, DEFAULT_CLOUD_SERVER } from "./cloud-store";
+import {
+  CLOUD_AUTH_STORAGE_KEY,
+  DEFAULT_CLOUD_SERVER,
+  type CloudAnnotationThread,
+  type CloudThreadStatus,
+} from "./cloud-store";
+import {
+  matchSelectionPopoverDisabled,
+  normalizeSelectionPopoverRules,
+  saveSelectionPopoverRules,
+  toggleHostSelectionPopoverDisabled,
+  toggleUrlSelectionPopoverDisabled,
+  watchSelectionPopoverRules,
+  type SelectionPopoverDisabledRules,
+} from "./selection-popover-rules";
 import { videoTarget, subtitleTime } from "./video-transcript";
+import { StageChevron } from "./StageChevron";
 import { videoMarkLink, videoPageUrl } from "./video-marks";
 import { SavedImage, ScreenshotGallery } from "./ScreenshotImage";
 import { request } from "./protocol";
@@ -59,17 +77,57 @@ function App({ windowId, initial }: { windowId: number; initial: Drafts }) {
     [titleDrafts, setTitleDrafts] = useState(initial.titles),
     [articleBusy, setArticleBusy] = useState(false),
     [toast, setToast] = useState(""),
-    [cloudServerUrl, setCloudServerUrl] = useState(DEFAULT_CLOUD_SERVER);
+    [cloudServerUrl, setCloudServerUrl] = useState(DEFAULT_CLOUD_SERVER),
+    [sourceFilter, setSourceFilter] = useState<"" | "web" | "video_transcript" | "podcast_transcript" | "markdown_doc">(""),
+    [webOpenMode, setWebOpenMode] = useState<"original" | "reader">(() => {
+      try {
+        return localStorage.getItem("localmark.sidepanel.webOpenMode") === "reader" ? "reader" : "original";
+      } catch {
+        return "original";
+      }
+    }),
+    [disabledRules, setDisabledRules] = useState<SelectionPopoverDisabledRules>(() =>
+      normalizeSelectionPopoverRules(null),
+    ),
+    [threadStatsByPage, setThreadStatsByPage] = useState<Record<string, PageThreadStats>>({}),
+    [pageThreads, setPageThreads] = useState<CloudAnnotationThread[]>([]),
+    [expandedThreads, setExpandedThreads] = useState<Record<string, boolean>>({}),
+    [followUpDrafts, setFollowUpDrafts] = useState<Record<string, string>>({}),
+    [threadBusyId, setThreadBusyId] = useState<string | null>(null);
   useEffect(() => {
     void chrome.storage?.local?.get(CLOUD_AUTH_STORAGE_KEY).then((bag) => {
       const auth = bag?.[CLOUD_AUTH_STORAGE_KEY] as { serverUrl?: string } | undefined;
       if (auth?.serverUrl) setCloudServerUrl(auth.serverUrl);
     }).catch(() => {});
   }, []);
+  useEffect(() => watchSelectionPopoverRules(setDisabledRules), []);
+  const loadThreadStats = async () => {
+    try {
+      const resp = await chrome.runtime.sendMessage({ type: "cloud-threads-stats" });
+      if (resp?.ok && resp.data?.stats) {
+        setThreadStatsByPage(resp.data.stats as Record<string, PageThreadStats>);
+      }
+    } catch {
+      // Ignore if offline
+    }
+  };
+  useEffect(() => {
+    void loadThreadStats();
+  }, []);
   const openPageEntry = (target: Page) =>
-    request({ type: "open", url: resolvePageOpenUrl(target, cloudServerUrl) }).catch((e) =>
+    request({ type: "open", url: resolvePageOpenUrl(target, cloudServerUrl, { webOpenMode }) }).catch((e) =>
       tell(String(e)),
     );
+  const toggleWebOpenMode = () => {
+    setWebOpenMode((prev) => {
+      const next = prev === "reader" ? "original" : "reader";
+      try {
+        localStorage.setItem("localmark.sidepanel.webOpenMode", next);
+      } catch {}
+      tell(next === "reader" ? "普通网页将优先用阅读器打开（已保存全文时）" : "普通网页将默认打开原网页");
+      return next;
+    });
+  };
   const rawUrl = page?.url ?? "";
   const url = rawUrl && videoTarget(rawUrl) ? videoPageUrl(videoTarget(rawUrl)!) : rawUrl;
   useEffect(() => {
@@ -89,6 +147,121 @@ function App({ windowId, initial }: { windowId: number; initial: Drafts }) {
   const legacyCurrent = rawUrl !== url
     ? Object.values(lib.entries).find((e) => e.page.url === rawUrl)?.page
     : undefined;
+  const loadCurrentThreads = async (pid?: string) => {
+    const targetId = pid ?? current?.id;
+    if (!targetId) {
+      setPageThreads([]);
+      return;
+    }
+    try {
+      const resp = await chrome.runtime.sendMessage({ type: "cloud-threads-list", pageId: targetId });
+      if (resp?.ok && Array.isArray(resp.data?.threads)) {
+        setPageThreads(resp.data.threads as CloudAnnotationThread[]);
+      }
+    } catch {
+      // Ignore if offline
+    }
+  };
+  useEffect(() => {
+    void loadCurrentThreads(current?.id);
+  }, [current?.id]);
+  const threadByMarkId = new Map<string, CloudAnnotationThread>();
+  for (const t of pageThreads) {
+    if (t.annotationId) threadByMarkId.set(t.annotationId, t);
+  }
+  const knownMarkIds = new Set<string>([
+    ...(current?.annotations.map((m) => m.id) ?? []),
+    ...(current?.videoMarks?.map((m) => m.id) ?? []),
+  ]);
+  const standaloneThreads = pageThreads.filter((t) => !t.annotationId || !knownMarkIds.has(t.annotationId));
+  const disabledMatch = rawUrl ? matchSelectionPopoverDisabled(disabledRules, rawUrl) : null;
+  async function toggleDisableUrl() {
+    if (!rawUrl) return;
+    const next = await saveSelectionPopoverRules(toggleUrlSelectionPopoverDisabled(disabledRules, rawUrl));
+    setDisabledRules(next);
+    const matched = matchSelectionPopoverDisabled(next, rawUrl);
+    tell(matched.byUrl ? "已在本页禁用划词弹窗" : "已恢复本页划词弹窗");
+  }
+  async function toggleDisableHost() {
+    if (!rawUrl) return;
+    const next = await saveSelectionPopoverRules(toggleHostSelectionPopoverDisabled(disabledRules, rawUrl));
+    setDisabledRules(next);
+    const matched = matchSelectionPopoverDisabled(next, rawUrl);
+    tell(matched.byHost ? `已在 ${matched.host} 全站禁用划词弹窗` : `已恢复 ${matched.host} 划词弹窗`);
+  }
+  async function askAiForMark(
+    p: Page,
+    item: { id: string; text: string; note: string; color: string; videoKey?: string; headingContext?: string },
+  ) {
+    if (threadBusyId) return;
+    setThreadBusyId(item.id);
+    try {
+      const resp = await chrome.runtime.sendMessage({
+        type: "cloud-thread-ask",
+        pageId: p.id,
+        url: p.url,
+        annotationId: item.id,
+        quoteText: item.text,
+        headingContext: item.headingContext ?? "",
+        color: item.color,
+        question: item.note.trim(),
+        needAi: true,
+        videoKey: item.videoKey,
+      });
+      if (!resp?.ok) throw Error(resp?.error || "提交待处理失败");
+      const created = resp.data as CloudAnnotationThread;
+      setPageThreads((prev) => [created, ...prev.filter((x) => x.id !== created.id)]);
+      setExpandedThreads((prev) => ({ ...prev, [created.id]: true }));
+      void loadThreadStats();
+      tell("已加入待 AI 处理队列");
+    } catch (e) {
+      tell(e instanceof Error ? e.message : String(e));
+    } finally {
+      setThreadBusyId(null);
+    }
+  }
+  async function sendThreadFollowUp(threadId: string) {
+    const text = (followUpDrafts[threadId] || "").trim();
+    if (!text || threadBusyId) return;
+    setThreadBusyId(threadId);
+    try {
+      const resp = await chrome.runtime.sendMessage({
+        type: "cloud-thread-reply",
+        threadId,
+        bodyMarkdown: text,
+      });
+      if (!resp?.ok) throw Error(resp?.error || "发送追问失败");
+      const updated = resp.data.thread as CloudAnnotationThread;
+      setPageThreads((prev) => prev.map((t) => (t.id === threadId ? updated : t)));
+      setFollowUpDrafts((prev) => ({ ...prev, [threadId]: "" }));
+      void loadThreadStats();
+      tell("已发送追问，进入待 AI 回复队列");
+    } catch (e) {
+      tell(e instanceof Error ? e.message : String(e));
+    } finally {
+      setThreadBusyId(null);
+    }
+  }
+  async function patchThreadStatus(threadId: string, status: CloudThreadStatus) {
+    if (threadBusyId) return;
+    setThreadBusyId(threadId);
+    try {
+      const resp = await chrome.runtime.sendMessage({
+        type: "cloud-thread-patch",
+        threadId,
+        status,
+      });
+      if (!resp?.ok) throw Error(resp?.error || "更新状态失败");
+      const updated = resp.data as CloudAnnotationThread;
+      setPageThreads((prev) => prev.map((t) => (t.id === threadId ? updated : t)));
+      void loadThreadStats();
+      tell(status === "resolved" ? "已确认验收" : "已重新设为待处理");
+    } catch (e) {
+      tell(e instanceof Error ? e.message : String(e));
+    } finally {
+      setThreadBusyId(null);
+    }
+  }
   const activeTab = useRef<number | undefined>(undefined),
     generation = useRef(0),
     loadGeneration = useRef(0);
@@ -193,6 +366,10 @@ function App({ windowId, initial }: { windowId: number; initial: Drafts }) {
     ) => {
       if (sender.id !== chrome.runtime.id) return;
       if (m.type === "changed") void load();
+      if (m.type === "threads-changed") {
+        void loadThreadStats();
+        void loadCurrentThreads();
+      }
       if (
         m.type === "page-updated" &&
         sender.tab?.id === activeTab.current &&
@@ -342,7 +519,12 @@ function App({ windowId, initial }: { windowId: number; initial: Drafts }) {
     .map((e) => e.page)
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const query = tab === "current" ? "" : search.trim().toLocaleLowerCase();
+  const matchesSource = (p: Page) => {
+    if (!sourceFilter) return true;
+    return inferPageSourceType(p) === sourceFilter;
+  };
   const matches = (p: Page, m?: Mark) =>
+    (tab === "current" || matchesSource(p)) &&
     [
       p.title,
       p.url,
@@ -356,6 +538,93 @@ function App({ windowId, initial }: { windowId: number; initial: Drafts }) {
       .join(" ")
       .toLocaleLowerCase()
       .includes(query);
+  const THREAD_STATUS_LABEL: Record<CloudThreadStatus, string> = {
+    note: "笔记",
+    open: "待 AI 回复",
+    pending_review: "待我验收",
+    resolved: "已解决",
+  };
+  const renderThreadDetails = (t: CloudAnnotationThread) => {
+    const isExpanded = expandedThreads[t.id] ?? (t.status === "pending_review" || t.replies.length > 0);
+    return (
+      <div className="sp-thread-box">
+        <div className="sp-thread-head">
+          <span className={`sp-thread-badge status-${t.status}`}>
+            {THREAD_STATUS_LABEL[t.status]}
+          </span>
+          <button
+            type="button"
+            onClick={() =>
+              setExpandedThreads((prev) => ({ ...prev, [t.id]: !isExpanded }))
+            }
+          >
+            {isExpanded ? "收起问答" : `展开问答 (${t.replies.length})`}
+          </button>
+        </div>
+        {isExpanded && (
+          <>
+            {t.replies.length > 0 && (
+              <div className="sp-thread-replies">
+                {t.replies.map((r) => (
+                  <div key={r.id} className="sp-thread-reply">
+                    <div className="sp-thread-reply-meta">
+                      <strong>{r.role === "assistant" ? "AI 回复" : "我的追问"}</strong>
+                      {r.modelName && <span>{r.modelName}</span>}
+                    </div>
+                    <div>{r.bodyMarkdown}</div>
+                  </div>
+                ))}
+              </div>
+            )}
+            <div className="sp-thread-followup">
+              <textarea
+                rows={2}
+                placeholder="继续追问（Cmd/Ctrl+Enter 发送）…"
+                value={followUpDrafts[t.id] || ""}
+                onChange={(e) =>
+                  setFollowUpDrafts((prev) => ({ ...prev, [t.id]: e.target.value }))
+                }
+                onKeyDown={(e) => {
+                  if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                    e.preventDefault();
+                    void sendThreadFollowUp(t.id);
+                  }
+                }}
+              />
+              <div className="sp-thread-actions">
+                <button
+                  type="button"
+                  disabled={threadBusyId === t.id || !(followUpDrafts[t.id] || "").trim()}
+                  onClick={() => void sendThreadFollowUp(t.id)}
+                >
+                  发送追问
+                </button>
+                {t.status !== "resolved" ? (
+                  <button
+                    type="button"
+                    className="sp-ai-accept-btn"
+                    disabled={threadBusyId === t.id}
+                    onClick={() => void patchThreadStatus(t.id, "resolved")}
+                  >
+                    确认验收
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="sp-ai-ask-btn"
+                    disabled={threadBusyId === t.id}
+                    onClick={() => void patchThreadStatus(t.id, "open")}
+                  >
+                    重新待处理
+                  </button>
+                )}
+              </div>
+            </div>
+          </>
+        )}
+      </div>
+    );
+  };
   const card = (p: Page, m: Mark) => (
     <article
       key={m.id}
@@ -410,7 +679,26 @@ function App({ windowId, initial }: { windowId: number; initial: Drafts }) {
         <button title="删除标注" onClick={() => void remove(p, m)}>
           <Icon name="trash" size={14} />
         </button>
+        {!threadByMarkId.get(m.id) && (
+          <button
+            type="button"
+            className="sp-ai-ask-btn"
+            disabled={threadBusyId === m.id}
+            title="提交到待 AI 回复队列"
+            onClick={() =>
+              void askAiForMark(p, {
+                id: m.id,
+                text: m.text,
+                note: m.note,
+                color: m.color,
+              })
+            }
+          >
+            {threadBusyId === m.id ? "提交中…" : "待处理"}
+          </button>
+        )}
       </div>
+      {threadByMarkId.get(m.id) && renderThreadDetails(threadByMarkId.get(m.id)!)}
     </article>
   );
   const videoCard = (p: Page, m: VideoMark) => (
@@ -437,7 +725,28 @@ function App({ windowId, initial }: { windowId: number; initial: Drafts }) {
         <button title="复制视频时间链接" onClick={() => void navigator.clipboard.writeText(videoMarkLink(p, m)).then(() => tell("已复制视频时间链接"), error => tell(String(error)))}><Icon name="link" size={14} />链接</button>
         {p.url === url && <button onClick={() => void videoAction(p, m, "edit")}><Icon name="pen" size={14} />编辑</button>}
         <button title="删除视频标注" onClick={() => void removeVideo(p, m)}><Icon name="trash" size={14} /></button>
+        {!threadByMarkId.get(m.id) && (
+          <button
+            type="button"
+            className="sp-ai-ask-btn"
+            disabled={threadBusyId === m.id}
+            title="提交到待 AI 回复队列"
+            onClick={() =>
+              void askAiForMark(p, {
+                id: m.id,
+                text: m.text,
+                note: m.note,
+                color: m.color,
+                videoKey: m.videoKey,
+                headingContext: `时间点 ${subtitleTime(m.time)}`,
+              })
+            }
+          >
+            {threadBusyId === m.id ? "提交中…" : "待处理"}
+          </button>
+        )}
       </div>
+      {threadByMarkId.get(m.id) && renderThreadDetails(threadByMarkId.get(m.id)!)}
     </article>
   );
   const tagUsage = new Map<string, number>();
@@ -522,6 +831,38 @@ function App({ windowId, initial }: { windowId: number; initial: Drafts }) {
             )}
           </div>
         )}
+        {tab !== "current" && (
+          <div className="sp-source-bar">
+            <div className="sp-source-pills" role="group" aria-label="媒介筛选">
+              {(
+                [
+                  ["", "全部"],
+                  ["web", "网页"],
+                  ["video_transcript", "视频"],
+                  ["podcast_transcript", "播客"],
+                  ["markdown_doc", "文档"],
+                ] as const
+              ).map(([val, label]) => (
+                <button
+                  key={val || "all"}
+                  type="button"
+                  className={`sp-source-pill${sourceFilter === val ? " active" : ""}`}
+                  onClick={() => setSourceFilter(val)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              className={`sp-open-mode-btn${webOpenMode === "reader" ? " reader" : ""}`}
+              title="切换点击普通网页条目时的默认打开方式（已保存全文时生效）"
+              onClick={toggleWebOpenMode}
+            >
+              网页：{webOpenMode === "reader" ? "阅读器" : "原网页"}
+            </button>
+          </div>
+        )}
         <div className={tab === "tags" ? "scroll tag-scroll" : "scroll"}>
           {tab === "recent" && (
             <>
@@ -531,7 +872,12 @@ function App({ windowId, initial }: { windowId: number; initial: Drafts }) {
               {pages
                 .filter((p) => matches(p))
                 .map((p) => (
-                  <PageCard page={p} key={p.id} open={page => void openPageEntry(page)} />
+                  <PageCard
+                    page={p}
+                    key={p.id}
+                    open={page => void openPageEntry(page)}
+                    threadStats={threadStatsByPage[p.id]}
+                  />
                 ))}
             </>
           )}
@@ -547,6 +893,7 @@ function App({ windowId, initial }: { windowId: number; initial: Drafts }) {
               matches={matches}
               showRatingFilter
               open={(p) => void openPageEntry(p)}
+              threadStatsByPage={threadStatsByPage}
             />
           )}
           {tab === "current" && !page && (
@@ -594,6 +941,14 @@ function App({ windowId, initial }: { windowId: number; initial: Drafts }) {
                   }}
                 />
                 <div className="url">{url}</div>
+                <div className="sp-stage-row">
+                  <StageChevron
+                    stage={inferPageContentStage(
+                      current ?? { url, sourceType: undefined, videoMarks: [], article: undefined },
+                    )}
+                    variant="expanded"
+                  />
+                </div>
                 <PageMetadataLocation key={`metadata:${url}`} pageId={current?.id} library={lib} tell={tell} onDeleted={setLib} />
                 <div className="row tools wrap" style={{ marginTop: 4 }}>
                   <button
@@ -602,13 +957,28 @@ function App({ windowId, initial }: { windowId: number; initial: Drafts }) {
                     title={
                       current?.article
                         ? `已保存全文（${new Date(current.article.savedAt).toLocaleString("zh-CN")}），点击重新抓取并合入最新标注`
-                        : "手动抓取当前网页正文与已有标注为 Markdown，供手机端离线阅读"
+                        : "手动抓取当前网页正文与已有标注为 Markdown，供阅读器阅读"
                     }
                     onClick={() => void saveArticle()}
                   >
                     <Icon name="page" size={14} />
                     {articleBusy ? "保存全文中…" : current?.article ? "更新全文" : "保存全文"}
                   </button>
+                  {current?.article?.markdown && (
+                    <button
+                      type="button"
+                      title="在 LocalMark 通用 Markdown 阅读器中打开本文"
+                      onClick={() => {
+                        const base = cloudServerUrl.trim().replace(/\/+$/, "");
+                        if (base) {
+                          void request({ type: "open", url: `${base}/doc/${encodeURIComponent(current.id)}` }).catch((e) => tell(String(e)));
+                        }
+                      }}
+                    >
+                      <Icon name="page" size={14} />
+                      阅读器查看
+                    </button>
+                  )}
                   {current && (current.annotations.length > 0 || (current.videoMarks?.length ?? 0) > 0) && (
                     <button
                       type="button"
@@ -634,6 +1004,32 @@ function App({ windowId, initial }: { windowId: number; initial: Drafts }) {
                     </button>
                   )}
                 </div>
+                {disabledMatch && (
+                  <div className="sp-disable-row" role="group" aria-label="划词弹窗开关">
+                    <button
+                      type="button"
+                      className={`sp-disable-btn${disabledMatch.byUrl ? " active" : ""}`}
+                      aria-pressed={disabledMatch.byUrl}
+                      title={disabledMatch.byUrl ? "点击恢复本页划词弹窗" : "仅在当前网页禁用划词自动弹窗"}
+                      onClick={() => void toggleDisableUrl()}
+                    >
+                      {disabledMatch.byUrl ? "本页已禁用划词" : "本页禁用划词"}
+                    </button>
+                    <button
+                      type="button"
+                      className={`sp-disable-btn${disabledMatch.byHost ? " active" : ""}`}
+                      aria-pressed={disabledMatch.byHost}
+                      title={
+                        disabledMatch.byHost
+                          ? `已在 ${disabledMatch.host} 全站禁用划词弹窗，点击恢复`
+                          : `在 ${disabledMatch.host} 全站禁用划词自动弹窗`
+                      }
+                      onClick={() => void toggleDisableHost()}
+                    >
+                      {disabledMatch.byHost ? `本域名已禁用 (${disabledMatch.host})` : "本域名禁用划词"}
+                    </button>
+                  </div>
+                )}
                 {typeof activeTab.current === "number" && videoTarget(rawUrl) && (
                   <VideoWorkbench
                     tabId={activeTab.current}
@@ -759,7 +1155,19 @@ function App({ windowId, initial }: { windowId: number; initial: Drafts }) {
                 .map((m) => card(legacyCurrent, m))}
               {current?.videoMarks?.filter(mark => matches(current, undefined) || [mark.text, mark.note].join(" ").toLocaleLowerCase().includes(query))
                 .slice().sort((a, b) => a.time - b.time).map(mark => videoCard(current, mark))}
-              {!current?.annotations.length && !current?.videoMarks?.length && !legacyCurrent?.annotations.length && (
+              {standaloneThreads.map((t) => (
+                <article
+                  key={`thread:${t.id}`}
+                  className="card current"
+                  style={{ "--mark": colorInfo((t.color || "yellow") as Mark["color"]).hex } as React.CSSProperties}
+                >
+                  {t.headingContext && <small className="element-kind">{t.headingContext}</small>}
+                  {t.quoteText && <div className="quote">{t.quoteText}</div>}
+                  {t.question && <div className="note">{t.question}</div>}
+                  {renderThreadDetails(t)}
+                </article>
+              ))}
+              {!current?.annotations.length && !current?.videoMarks?.length && !legacyCurrent?.annotations.length && !standaloneThreads.length && (
                 <div className="empty">
                   <Icon name="pen" size={30} />
                   <p>可以只给网页评分、添加标签或评论。</p>

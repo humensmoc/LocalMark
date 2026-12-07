@@ -68,3 +68,150 @@ body {
 .video-card-kind-jump { display: block; width: fit-content; padding: 0; border: 0; background: transparent; font: inherit; text-align: left; cursor: pointer; }
 .video-card-kind-jump:hover,
 .video-card-note-jump:hover { text-decoration: underline; }
+.sp-source-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 10px 4px;
+  flex-wrap: wrap;
+}
+.sp-source-pills {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.sp-source-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 1.5;
+  border: 1px solid #303948;
+  background: transparent;
+  color: #aebed1;
+  cursor: pointer;
+}
+.sp-source-pill.active {
+  background: rgba(16, 185, 129, 0.16);
+  border-color: rgba(52, 211, 153, 0.55);
+  color: #6ee7b7;
+  font-weight: 600;
+}
+.sp-open-mode-btn {
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 11px;
+  border: 1px solid #303948;
+  background: rgba(148, 163, 184, 0.08);
+  color: #cbd5e1;
+  cursor: pointer;
+}
+.sp-open-mode-btn.reader {
+  border-color: rgba(52, 211, 153, 0.5);
+  color: #6ee7b7;
+  background: rgba(16, 185, 129, 0.12);
+}
+.sp-disable-row {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+.sp-disable-btn {
+  padding: 3px 8px;
+  border-radius: 6px;
+  font-size: 11px;
+  border: 1px solid #354053;
+  background: rgba(148, 163, 184, 0.08);
+  color: #cbd5e1;
+  cursor: pointer;
+}
+.sp-disable-btn.active {
+  border-color: rgba(245, 158, 11, 0.65);
+  background: rgba(245, 158, 11, 0.16);
+  color: #fcd34d;
+}
+.sp-thread-box {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed rgba(148, 163, 184, 0.25);
+}
+.sp-thread-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+}
+.sp-thread-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+}
+.sp-thread-badge.status-open { background: rgba(245, 158, 11, 0.16); color: #fbbf24; }
+.sp-thread-badge.status-pending_review { background: rgba(16, 185, 129, 0.18); color: #34d399; }
+.sp-thread-badge.status-resolved { background: rgba(148, 163, 184, 0.16); color: #cbd5e1; }
+.sp-thread-badge.status-note { background: rgba(148, 163, 184, 0.12); color: #94a3b8; }
+.sp-thread-replies {
+  margin-top: 6px;
+  display: grid;
+  gap: 6px;
+}
+.sp-thread-reply {
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: rgba(148, 163, 184, 0.07);
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.sp-thread-reply-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  color: #94a3b8;
+  margin-bottom: 3px;
+}
+.sp-thread-followup {
+  margin-top: 6px;
+  display: grid;
+  gap: 6px;
+}
+.sp-thread-followup textarea {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 48px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid #354053;
+  background: #141820;
+  color: #e2e8f0;
+  font: inherit;
+  font-size: 12px;
+  resize: vertical;
+}
+.sp-thread-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.sp-thread-actions button {
+  padding: 3px 8px;
+  font-size: 11px;
+  border-radius: 6px;
+}
+.sp-ai-ask-btn {
+  border-color: rgba(245, 158, 11, 0.5) !important;
+  color: #fcd34d !important;
+  background: rgba(245, 158, 11, 0.12) !important;
+}
+.sp-ai-accept-btn {
+  border-color: rgba(16, 185, 129, 0.55) !important;
+  color: #6ee7b7 !important;
+  background: rgba(16, 185, 129, 0.14) !important;
+}

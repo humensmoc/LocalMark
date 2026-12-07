@@ -19,9 +19,9 @@ import {
   type Library,
   type Page,
 } from "./model";
-import { loadVideoAiSettings, safeCodePointSlice, sanitizeForJson, type VideoArticleDraft } from "./video-ai";
+import { buildVideoArticleSnapshot, loadVideoAiSettings, safeCodePointSlice, sanitizeForJson, type VideoArticleDraft } from "./video-ai";
 import { videoTarget, type Transcript } from "./video-transcript";
-import { videoPageUrl } from "./video-marks";
+import { videoMarksForPage, videoPageUrl } from "./video-marks";
 import { captureVideoImage, imagePreview } from "./video-capture";
 import { downloadElementImage } from "./element-image";
 import { DirectoryFiles } from "./files";
@@ -1097,7 +1097,7 @@ async function downloadSharedImages(
 }
 
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
-  if (["changed", "page-updated"].includes(message?.type)) return false;
+  if (["changed", "page-updated", "threads-changed"].includes(message?.type)) return false;
   // A liveness check must never enter the storage/filesystem queue.
   if (message?.type === "video-transcript-ping") {
     reply({ ok: true, version: chrome.runtime.getManifest().version });
@@ -1193,9 +1193,6 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
         return { ...data, serverUrl: baseUrl };
       }
       if (message.type === "video-clean-start") {
-        if (!settings.deepseekApiKey) {
-          throw Error("请先在 LocalMark 设置页填写 DeepSeek API Key。");
-        }
         const rawCues = Array.isArray(message.cues) ? message.cues : [];
         const cleanCues = rawCues
           .map((c: { start?: number; end?: number; text?: string }) => ({
@@ -1213,9 +1210,9 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
             author: sanitizeForJson(String(message.author ?? "")),
             description: safeCodePointSlice(String(message.description ?? ""), 600),
             cues: cleanCues,
-            deepseekApiKey: settings.deepseekApiKey,
-            deepseekModel: settings.deepseekModel,
-            deepseekBaseUrl: settings.deepseekBaseUrl,
+            ...(settings.deepseekApiKey ? { deepseekApiKey: settings.deepseekApiKey } : {}),
+            ...(settings.deepseekModel ? { deepseekModel: settings.deepseekModel } : {}),
+            ...(settings.deepseekBaseUrl ? { deepseekBaseUrl: settings.deepseekBaseUrl } : {}),
             force: Boolean(message.force),
           }),
           signal: AbortSignal.timeout(20000),
@@ -1449,6 +1446,132 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
       void notify().catch(() => {});
       return summary;
     })().then(data => reply({ ok: true, data }), error => reply({ ok: false, error: error instanceof Error ? error.message : String(error) }));
+    return true;
+  }
+  if (
+    message?.type === "cloud-threads-list" ||
+    message?.type === "cloud-threads-stats" ||
+    message?.type === "cloud-thread-ask" ||
+    message?.type === "cloud-thread-reply" ||
+    message?.type === "cloud-thread-patch" ||
+    message?.type === "cloud-thread-delete"
+  ) {
+    const notifyThreadsChanged = async (pid?: string) => {
+      const payload = { type: "threads-changed", pageId: pid || "" };
+      void chrome.runtime.sendMessage(payload).catch(() => {});
+      const tabs = await chrome.tabs.query({}).catch(() => []);
+      for (const tab of tabs) {
+        if (typeof tab.id === "number") {
+          void chrome.tabs.sendMessage(tab.id, payload).catch(() => {});
+        }
+      }
+    };
+    void (async () => {
+      if (sender.id !== chrome.runtime.id) throw Error("来源不受信任");
+      const auth = await loadCloudAuth();
+      if (message.type === "cloud-threads-list") {
+        if (!auth) return { loggedIn: false, threads: [], total: 0 };
+        const res = await new RemoteApiStore(auth).listThreads({
+          pageId: typeof message.pageId === "string" ? message.pageId : undefined,
+          status: typeof message.status === "string" ? message.status : undefined,
+          limit: typeof message.limit === "number" ? message.limit : 200,
+        });
+        return { loggedIn: true, ...res };
+      }
+      if (message.type === "cloud-threads-stats") {
+        if (!auth) return { loggedIn: false, stats: {} };
+        const res = await new RemoteApiStore(auth).getThreadStats();
+        return { loggedIn: true, ...res };
+      }
+      if (!auth) {
+        throw Error("请先在设置中登录云端同步，再提交或操作 AI 追问。");
+      }
+      const store = new RemoteApiStore(auth);
+      if (message.type === "cloud-thread-ask") {
+        return serialCloud(async () => {
+          let targetPageId = typeof message.pageId === "string" ? message.pageId.trim() : "";
+          const rawUrl = typeof message.url === "string" ? message.url.trim() : "";
+          if (!targetPageId && rawUrl) {
+            const vTarget = videoTarget(rawUrl);
+            const normUrl = vTarget ? videoPageUrl(vTarget) : canonicalUrl(rawUrl);
+            targetPageId = (await db.getLibraryEntryIdForUrl(normUrl)) ?? (await pageId(normUrl));
+          }
+          if (!targetPageId) throw Error("缺少关联页面 ID。");
+
+          // Attach article snapshot (webpage Defuddle or local video cleaned draft) if not yet saved
+          await serial(async () => {
+            const lib = await library();
+            const entry = lib.entries[targetPageId];
+            if (!entry) return;
+            let modified = false;
+            if (!entry.page.article?.markdown && message.article) {
+              try {
+                entry.page.article = ArticleSnapshotSchema.parse(message.article);
+                entry.page.updatedAt = new Date().toISOString();
+                entry.dirty = true;
+                modified = true;
+              } catch {
+                // Ignore invalid optional article snapshot
+              }
+            } else if (!entry.page.article?.markdown && typeof message.videoKey === "string" && message.videoKey) {
+              const vDraft = await db.get<VideoArticleDraft>(`video:draft:${message.videoKey}`);
+              const vTarget = videoTarget(entry.page.url);
+              if (vDraft?.markdown && vTarget) {
+                const marks = videoMarksForPage(entry.page, message.videoKey);
+                entry.page.article = buildVideoArticleSnapshot({
+                  title: entry.page.title || vDraft.title,
+                  url: entry.page.url,
+                  site: vTarget.site,
+                  cleanedMarkdown: vDraft.markdown,
+                  marks,
+                });
+                entry.page.updatedAt = new Date().toISOString();
+                entry.dirty = true;
+                modified = true;
+              }
+            }
+            if (modified) await db.set("library", lib);
+          });
+
+          await sync(new Set([targetPageId]));
+          const thread = await store.createThread({
+            pageId: targetPageId,
+            annotationId: typeof message.annotationId === "string" ? message.annotationId : "",
+            quoteText: String(message.quoteText ?? ""),
+            headingContext: typeof message.headingContext === "string" ? message.headingContext : "",
+            color: typeof message.color === "string" ? message.color : "yellow",
+            question: String(message.question ?? ""),
+            needAi: message.needAi !== false,
+          });
+          await notifyThreadsChanged(targetPageId);
+          return thread;
+        });
+      }
+      if (message.type === "cloud-thread-reply") {
+        const res = await store.addThreadReply(String(message.threadId ?? ""), {
+          role: "user",
+          bodyMarkdown: String(message.bodyMarkdown ?? ""),
+        });
+        await notifyThreadsChanged(res.thread.pageId);
+        return res;
+      }
+      if (message.type === "cloud-thread-patch") {
+        const updated = await store.patchThread(String(message.threadId ?? ""), {
+          ...(message.status ? { status: message.status } : {}),
+          ...(typeof message.question === "string" ? { question: message.question } : {}),
+          ...(typeof message.color === "string" ? { color: message.color } : {}),
+          ...(typeof message.needAi === "boolean" ? { needAi: message.needAi } : {}),
+        });
+        await notifyThreadsChanged(updated.pageId);
+        return updated;
+      }
+      const deleted = await store.deleteThread(String(message.threadId ?? ""));
+      await notifyThreadsChanged(typeof message.pageId === "string" ? message.pageId : "");
+      return deleted;
+    })().then(
+      data => reply({ ok: true, data }),
+      error => reply({ ok: false, error: error instanceof Error ? error.message : String(error) }),
+    );
     return true;
   }
   if (message?.type === "cloud-share-page") {

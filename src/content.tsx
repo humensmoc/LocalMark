@@ -31,6 +31,13 @@ import {
   type ShareImportSummary,
   type SharedOverlay,
 } from "./shared-view";
+import {
+  matchSelectionPopoverDisabled,
+  normalizeSelectionPopoverRules,
+  watchSelectionPopoverRules,
+  type SelectionPopoverDisabledRules,
+} from "./selection-popover-rules";
+import type { CloudAnnotationThread } from "./cloud-store";
 // Embed this content script's build version, even if the extension is later reloaded.
 declare const __LOCALMARK_VERSION__: string;
 type Draft = {
@@ -80,7 +87,22 @@ function App() {
     [geometry, setGeometry] = useState(0),
     [sharedOverlay, setSharedOverlay] = useState<SharedOverlay | null>(null),
     [sharedBusy, setSharedBusy] = useState(false),
-    [sharedExpanded, setSharedExpanded] = useState(false);
+    [sharedExpanded, setSharedExpanded] = useState(false),
+    [disabledRules, setDisabledRules] = useState<SelectionPopoverDisabledRules>(() =>
+      normalizeSelectionPopoverRules(null),
+    ),
+    [pageThreads, setPageThreads] = useState<CloudAnnotationThread[]>([]);
+  const selectionDisabled = useMemo(
+    () => matchSelectionPopoverDisabled(disabledRules, url).disabled,
+    [disabledRules, url],
+  );
+  const threadByMarkId = useMemo(() => {
+    const map = new Map<string, CloudAnnotationThread>();
+    for (const t of pageThreads) {
+      if (t.annotationId) map.set(t.annotationId, t);
+    }
+    return map;
+  }, [pageThreads]);
   const current = Object.values(lib.entries).find(
     (e) => e.page.url === url,
   )?.page;
@@ -97,8 +119,8 @@ function App() {
   const commentKey = useMemo(() => JSON.stringify(activeAnnotations.map(
     ({ id, note }) => [id, !!note.trim()],
   )), [activeAnnotations]);
-  const snapshot = useRef({ lib, current, activeAnnotations, sharedOverlay, draft, rebind, url, picking, marksVisible });
-  snapshot.current = { lib, current, activeAnnotations, sharedOverlay, draft, rebind, url, picking, marksVisible };
+  const snapshot = useRef({ lib, current, activeAnnotations, sharedOverlay, draft, rebind, url, picking, marksVisible, selectionDisabled });
+  snapshot.current = { lib, current, activeAnnotations, sharedOverlay, draft, rebind, url, picking, marksVisible, selectionDisabled };
   const refreshGeneration = useRef(0),
     elementButtonRef = useRef<HTMLButtonElement>(null),
     hoverPoint = useRef({ x: 0, y: 0 }),
@@ -212,6 +234,56 @@ function App() {
     if (!showElementButton) cancelPick();
     if (!showVisibilityButton) changeMarkVisibility(true);
   }, [showElementButton, showVisibilityButton]);
+  useEffect(() => watchSelectionPopoverRules(setDisabledRules), []);
+  useEffect(() => {
+    if (selectionDisabled) {
+      setDraft((active) => (active && !active.id && active.anchor.kind !== "element" ? null : active));
+    }
+  }, [selectionDisabled]);
+  async function loadPageThreads(pid?: string) {
+    const targetId = pid ?? snapshot.current.current?.id;
+    if (!targetId) {
+      setPageThreads([]);
+      return;
+    }
+    try {
+      const resp = await chrome.runtime.sendMessage({
+        type: "cloud-threads-list",
+        pageId: targetId,
+      });
+      if (resp?.ok && Array.isArray(resp.data?.threads)) {
+        setPageThreads(resp.data.threads as CloudAnnotationThread[]);
+      }
+    } catch {
+      // Ignore when offline or cloud not configured
+    }
+  }
+  useEffect(() => {
+    void loadPageThreads(current?.id);
+  }, [current?.id]);
+  useEffect(() => {
+    const statusMap = new Map<string, string>();
+    for (const [markId, t] of threadByMarkId) {
+      statusMap.set(markId, t.status);
+    }
+    painter.updateThreadIndicators(statusMap);
+  }, [url, paintKey, marksVisible, threadByMarkId]);
+  const nearestHeadingForNode = (node: Node | null): string => {
+    if (!node) return "";
+    const headings = Array.from(document.querySelectorAll<HTMLElement>("h1,h2,h3,h4"));
+    let last = "";
+    for (const h of headings) {
+      if (h.closest("#" + HOST) || h.closest("#localmark-video-transcript")) continue;
+      const pos = h.compareDocumentPosition(node);
+      if (pos & Node.DOCUMENT_POSITION_FOLLOWING || h.contains(node)) {
+        const txt = h.textContent?.replace(/\s+/g, " ").trim() ?? "";
+        if (txt) last = txt.slice(0, 200);
+      } else {
+        break;
+      }
+    }
+    return last;
+  };
   function selectElement(element: HTMLElement) {
     try {
       const anchor = captureElement(element);
@@ -250,6 +322,9 @@ function App() {
     ) => {
       if (sender.id !== chrome.runtime.id) return;
       if (m.type === "changed") void load();
+      if (m.type === "threads-changed") {
+        void loadPageThreads(snapshot.current.current?.id);
+      }
       if (m.type === "ping") {
         setUrl(canonicalUrl(location.href));
         reply(pageInfo());
@@ -355,9 +430,14 @@ function App() {
       videoSelectionPending = e.composedPath().some(n => n instanceof Element && n.id === "localmark-video-transcript");
     };
     const up = (e: MouseEvent) => {
+      if (!chrome.runtime?.id) {
+        instance.dispose();
+        return;
+      }
       const fromVideoTranscript = videoSelectionPending;
       videoSelectionPending = false;
       if (
+        snapshot.current.selectionDisabled ||
         fromVideoTranscript || snapshot.current.picking || snapshot.current.rebind?.anchor.kind === "element" || snapshot.current.draft?.anchor.kind === "element" ||
         e.button !== 0 ||
         e.composedPath().some((n) => n instanceof Element && (n.id === HOST || n.id === "localmark-video-transcript"))
@@ -558,9 +638,10 @@ function App() {
       if (m) edit(m, overlaps.x, overlaps.y);
     }
   }, [overlaps]);
-  async function save(color?: Color) {
+  async function save(color?: Color, options?: { needAi?: boolean }) {
     if (!draft || busy) return;
     const d = draft;
+    const needAi = Boolean(options?.needAi);
     if (d.url !== canonicalUrl(location.href)) {
       setError("页面已改变，请重新选择文字");
       return;
@@ -590,17 +671,70 @@ function App() {
           color: color ?? d.color,
         },
       };
+      let savedPageId = current?.id ?? "";
+      let savedMarkId = d.id ?? "";
+      let savedAnnotations: Mark[] = current?.annotations ?? [];
+      let hasArticle = Boolean(current?.article?.markdown);
       const status = d.anchor.kind !== "element"
         ? await requestPageSave({ ...payload, type: "save-page" }).then(result => {
+            savedPageId = result.entry.page.id;
+            savedAnnotations = result.entry.page.annotations;
+            hasArticle = Boolean(result.entry.page.article?.markdown);
+            const matched = d.id
+              ? savedAnnotations.find((a) => a.id === d.id)
+              : savedAnnotations[savedAnnotations.length - 1];
+            if (matched) savedMarkId = matched.id;
             setLib(previous => ({ ...previous, status: result.status, lastColor: result.lastColor,
               entries: { ...previous.entries, [result.entry.page.id]: result.entry } }));
             return result.status;
           })
-        : await request({ ...payload, type: "save" }).then(next => { setLib(next); return next.status; });
+        : await request({ ...payload, type: "save" }).then(next => {
+            const found = Object.values(next.entries).find((e) => e.page.url === d.url)?.page;
+            if (found) {
+              savedPageId = found.id;
+              savedAnnotations = found.annotations;
+              hasArticle = Boolean(found.article?.markdown);
+              const matched = d.id
+                ? found.annotations.find((a) => a.id === d.id)
+                : found.annotations[found.annotations.length - 1];
+              if (matched) savedMarkId = matched.id;
+            }
+            setLib(next);
+            return next.status;
+          });
+      if (needAi && savedPageId) {
+        let autoArticle: ReturnType<typeof captureArticleSnapshot> | undefined;
+        if (!hasArticle) {
+          try {
+            autoArticle = captureArticleSnapshot(document, d.url, savedAnnotations);
+          } catch {
+            // Optional fallback: continue creating thread with quote + headingContext
+          }
+        }
+        const headingContext = nearestHeadingForNode(
+          selectedRange.current?.startContainer ?? d.element ?? null,
+        );
+        const aiResp = await chrome.runtime.sendMessage({
+          type: "cloud-thread-ask",
+          pageId: savedPageId,
+          url: location.href,
+          annotationId: savedMarkId,
+          quoteText: d.text ?? d.anchor.exact,
+          headingContext,
+          color: color ?? d.color,
+          question: d.note.trim(),
+          needAi: true,
+          article: autoArticle,
+        });
+        if (!aiResp?.ok) {
+          throw Error(aiResp?.error || "提交 AI 待处理失败");
+        }
+        void loadPageThreads(savedPageId);
+      }
       setDraft((active) => active === d ? null : active);
       setRebind(null);
       getSelection()?.removeAllRanges();
-      tell(status);
+      tell(needAi ? "已保存并加入待 AI 处理队列" : status);
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
       setError(message);
@@ -878,7 +1012,7 @@ function App() {
             </div>
             <div className="composer-input">
             <textarea ref={noteRef} id="wc-note" aria-label="批注" rows={1} maxLength={100000}
-              placeholder="写下你的想法…" value={draft.note} disabled={busy}
+              placeholder="写下想法或向 AI 提问（Enter 保存，Cmd/Ctrl+Enter 待处理）…" value={draft.note} disabled={busy}
               onClick={() => setDraft({ ...draft, expanded: true })}
               onChange={event => setDraft({ ...draft, note: event.target.value, expanded: true, preserveSelection: false })}
               onCopy={event => {
@@ -888,12 +1022,31 @@ function App() {
                 event.clipboardData.setData("text/plain", draft.text ?? draft.anchor.exact);
               }}
               onKeyDown={event => {
-                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+                if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+                  event.preventDefault(); void save(undefined, { needAi: true });
+                } else if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
                   event.preventDefault(); void save();
                 }
               }} />
-            {draft.expanded && <button disabled={busy} className="primary composer-save" aria-busy={busy}
-              onClick={() => void save()}>保存</button>}
+            {draft.expanded && (
+              <div className="composer-actions">
+                <button disabled={busy} className="primary composer-save" aria-busy={busy}
+                  onClick={() => void save()}>保存</button>
+                <button disabled={busy} className="composer-ai-btn" aria-busy={busy}
+                  title="保存并交给 AI 解答（Cmd/Ctrl+Enter）"
+                  onClick={() => void save(undefined, { needAi: true })}>待处理</button>
+              </div>
+            )}
+            {draft.id && threadByMarkId.get(draft.id) && (() => {
+              const t = threadByMarkId.get(draft.id!)!;
+              const label = t.status === "open" ? "待 AI 回复" : t.status === "pending_review" ? "待我验收" : t.status === "resolved" ? "已解决" : "笔记";
+              return (
+                <div className="composer-thread-status">
+                  <span className={`composer-thread-pill status-${t.status}`}>{label}</span>
+                  <span>{t.replies.length > 0 ? `${t.replies.length} 条回复 · 在侧栏查看` : "可在侧栏查看进度"}</span>
+                </div>
+              );
+            })()}
             </div>
             {error && <p className="error" role="alert">{error}</p>}
           </div>
