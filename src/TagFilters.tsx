@@ -1,29 +1,101 @@
 import { useId, useLayoutEffect, useRef, useState } from "react";
-import type { Page, Taxonomy } from "./model";
+import { inferPageSourceType, type Page, type PageThreadStats, type Taxonomy } from "./model";
 import { Icon } from "./Icon";
 import { RatingFilterStars } from "./PageRating";
 
 export type RatingFilter = 1 | 2 | 3 | 4 | 5 | "unrated";
-export type TagFilter = { category: string; tags: string[]; ratings?: RatingFilter[] };
+export type SourceFilter =
+  | ""
+  | "web"
+  | "video_transcript"
+  | "podcast_transcript"
+  | "markdown_ai"
+  | "markdown_handwritten";
+export type ThreadStatusFilter = "" | "open" | "pending_review" | "resolved";
+export type TagFilter = {
+  category: string;
+  tags: string[];
+  ratings?: RatingFilter[];
+  source?: SourceFilter;
+  threadStatus?: ThreadStatusFilter;
+};
 
 const ratingSteps = [1, 2, 3, 4, 5] as const;
+const SOURCE_OPTIONS: ReadonlyArray<{ id: Exclude<SourceFilter, "">; label: string }> = [
+  { id: "web", label: "网页" },
+  { id: "video_transcript", label: "视频" },
+  { id: "podcast_transcript", label: "播客" },
+  { id: "markdown_ai", label: "本地 AI 稿" },
+  { id: "markdown_handwritten", label: "本地手写稿" },
+];
+const THREAD_STATUS_OPTIONS: ReadonlyArray<{ id: Exclude<ThreadStatusFilter, "">; label: string }> = [
+  { id: "open", label: "待 AI 回复" },
+  { id: "pending_review", label: "待我验收" },
+  { id: "resolved", label: "已解决" },
+];
+
 const matchesRating = (page: Page, ratings: readonly RatingFilter[] = []) =>
   !ratings.length || ratings.some(rating => rating === "unrated" ? page.rating === undefined : page.rating === rating);
 
-export function matchesTagFilter(page: Page, filter: TagFilter, taxonomy?: Taxonomy) {
+export function matchesSourceFilter(page: Page, source?: SourceFilter): boolean {
+  if (!source) return true;
+  const st = inferPageSourceType(page);
+  if (source === "markdown_ai") return st === "markdown_doc" && (page.docOrigin || "ai_generated") === "ai_generated";
+  if (source === "markdown_handwritten") return st === "markdown_doc" && page.docOrigin === "handwritten";
+  return st === source;
+}
+
+export function matchesThreadStatusFilter(
+  page: Page,
+  threadStatus?: ThreadStatusFilter,
+  threadStatsByPage?: Record<string, PageThreadStats>,
+): boolean {
+  if (!threadStatus) return true;
+  const st = threadStatsByPage?.[page.id];
+  if (!st) return false;
+  if (threadStatus === "open") return st.open > 0;
+  if (threadStatus === "pending_review") return st.pendingReview > 0;
+  if (threadStatus === "resolved") return st.resolved > 0;
+  return true;
+}
+
+export function matchesTagFilter(
+  page: Page,
+  filter: TagFilter,
+  taxonomy?: Taxonomy,
+  threadStatsByPage?: Record<string, PageThreadStats>,
+) {
   return (!filter.category || (taxonomy ? page.categoryId : page.category) === filter.category)
     && filter.tags.every(tag => (taxonomy ? page.tagIds ?? [] : page.tags).includes(tag))
-    && matchesRating(page, filter.ratings);
+    && matchesRating(page, filter.ratings)
+    && matchesSourceFilter(page, filter.source)
+    && matchesThreadStatusFilter(page, filter.threadStatus, threadStatsByPage);
 }
 
 const defaultHeight = 180;
 const minimumHeight = 84;
 const clamp = (height: number, max: number) => Math.max(minimumHeight, Math.min(height, max));
 
-export function TagFilters({ pages, categories, tags, filter, change, matches, taxonomy, storageKey, title = "筛选网页", showRating = false }: {
+export function TagFilters({
+  pages,
+  categories,
+  tags,
+  filter,
+  change,
+  matches,
+  taxonomy,
+  storageKey,
+  title = "筛选网页",
+  showRating = false,
+  showSource = false,
+  showThreadStatus = false,
+  threadStatsByPage,
+}: {
   pages: Page[]; categories: string[]; tags: string[]; filter: TagFilter;
   change: (value: TagFilter) => void; matches: (page: Page) => boolean;
   taxonomy?: Taxonomy; storageKey: string; title?: string; showRating?: boolean;
+  showSource?: boolean; showThreadStatus?: boolean;
+  threadStatsByPage?: Record<string, PageThreadStats>;
 }) {
   const panel = useRef<HTMLElement>(null);
   const heading = useRef<HTMLDivElement>(null);
@@ -47,6 +119,8 @@ export function TagFilters({ pages, categories, tags, filter, change, matches, t
           category: sections.category === true,
           rating: sections.rating === true,
           tag: sections.tag === true,
+          source: sections.source === true,
+          threadStatus: sections.threadStatus === true,
         },
       };
     } catch {
@@ -54,7 +128,7 @@ export function TagFilters({ pages, categories, tags, filter, change, matches, t
         collapsed: false,
         manual: false,
         height: defaultHeight,
-        sections: { category: false, rating: false, tag: false },
+        sections: { category: false, rating: false, tag: false, source: false, threadStatus: false },
       };
     }
   });
@@ -63,7 +137,7 @@ export function TagFilters({ pages, categories, tags, filter, change, matches, t
     setPreferences(next);
     try { localStorage.setItem(storageKey, JSON.stringify(next)); } catch { /* Keep controls usable without storage. */ }
   }
-  function toggleSection(key: "category" | "rating" | "tag") {
+  function toggleSection(key: "category" | "rating" | "tag" | "source" | "threadStatus") {
     save({ ...preferences, sections: { ...preferences.sections, [key]: !preferences.sections[key] } });
   }
   useLayoutEffect(() => {
@@ -92,28 +166,62 @@ export function TagFilters({ pages, categories, tags, filter, change, matches, t
     const observer = new ResizeObserver(measure);
     observer.observe(inner); observer.observe(head);
     return () => observer.disconnect();
-  }, [preferences.collapsed, preferences.sections.category, preferences.sections.rating, preferences.sections.tag]);
+  }, [
+    preferences.collapsed,
+    preferences.sections.category,
+    preferences.sections.rating,
+    preferences.sections.tag,
+    preferences.sections.source,
+    preferences.sections.threadStatus,
+  ]);
   const categoryId = (page: Page) => taxonomy ? page.categoryId : page.category;
   const tagIds = (page: Page) => taxonomy ? page.tagIds ?? [] : page.tags;
   const categoryName = (id: string) => taxonomy?.categories.find(item => item.id === id)?.name ?? id;
   const tagName = (id: string) => taxonomy?.tags.find(item => item.id === id)?.name ?? id;
   const selectedRatings = filter.ratings ?? [];
   const searched = pages.filter(matches);
-  const results = searched.filter(page => matchesTagFilter(page, filter, taxonomy));
+  const results = searched.filter(page => matchesTagFilter(page, filter, taxonomy, threadStatsByPage));
   const categoryOptions = [...new Set([...(taxonomy?.categories.map(item => item.id) ?? categories), ...(filter.category ? [filter.category] : [])])]
-    .map(id => ({ id, count: searched.filter(page => categoryId(page) === id && filter.tags.every(tag => tagIds(page).includes(tag)) && matchesRating(page, selectedRatings)).length }))
+    .map(id => ({
+      id,
+      count: searched.filter(page =>
+        categoryId(page) === id
+        && filter.tags.every(tag => tagIds(page).includes(tag))
+        && matchesRating(page, selectedRatings)
+        && matchesSourceFilter(page, filter.source)
+        && matchesThreadStatusFilter(page, filter.threadStatus, threadStatsByPage)).length,
+    }))
     .filter(item => item.count > 0 || item.id === filter.category)
     .sort((a, b) => b.count - a.count);
-  const ratingCandidates = searched.filter(page => (!filter.category || categoryId(page) === filter.category)
-    && filter.tags.every(tag => tagIds(page).includes(tag)));
+  const ratingCandidates = searched.filter(page =>
+    (!filter.category || categoryId(page) === filter.category)
+    && filter.tags.every(tag => tagIds(page).includes(tag))
+    && matchesSourceFilter(page, filter.source)
+    && matchesThreadStatusFilter(page, filter.threadStatus, threadStatsByPage));
   const tagOptions = [...new Set([...(taxonomy?.tags.map(item => item.id) ?? tags), ...filter.tags])]
     .map(id => ({ id, count: results.filter(page => tagIds(page).includes(id)).length }))
     .filter(item => item.count > 0 || filter.tags.includes(item.id))
     .sort((a, b) => b.count - a.count);
-  const activeCount = Number(!!filter.category) + filter.tags.length + selectedRatings.length;
-  const selectedNames = [...(filter.category ? [categoryName(filter.category)] : []),
+  const sourceCandidates = searched.filter(page =>
+    (!filter.category || categoryId(page) === filter.category)
+    && filter.tags.every(tag => tagIds(page).includes(tag))
+    && matchesRating(page, selectedRatings)
+    && matchesThreadStatusFilter(page, filter.threadStatus, threadStatsByPage));
+  const threadStatusCandidates = searched.filter(page =>
+    (!filter.category || categoryId(page) === filter.category)
+    && filter.tags.every(tag => tagIds(page).includes(tag))
+    && matchesRating(page, selectedRatings)
+    && matchesSourceFilter(page, filter.source));
+  const activeSourceLabel = SOURCE_OPTIONS.find(item => item.id === filter.source)?.label ?? "";
+  const activeThreadStatusLabel = THREAD_STATUS_OPTIONS.find(item => item.id === filter.threadStatus)?.label ?? "";
+  const activeCount = Number(!!filter.category) + filter.tags.length + selectedRatings.length + Number(!!filter.source) + Number(!!filter.threadStatus);
+  const selectedNames = [
+    ...(filter.category ? [categoryName(filter.category)] : []),
     ...selectedRatings.map(rating => rating === "unrated" ? "未评分" : `${rating} 星`),
-    ...filter.tags.map(tagName)].join("、");
+    ...filter.tags.map(tagName),
+    ...(activeSourceLabel ? [activeSourceLabel] : []),
+    ...(activeThreadStatusLabel ? [activeThreadStatusLabel] : []),
+  ].join("、");
   function toggleRating(rating: RatingFilter) {
     change({ ...filter, ratings: selectedRatings.includes(rating)
       ? selectedRatings.filter(value => value !== rating) : [...selectedRatings, rating] });
@@ -206,6 +314,68 @@ export function TagFilters({ pages, categories, tags, filter, change, matches, t
               </div>
             )}
           </div>
+          {showSource && (
+            <div className="filter-section">
+              <button
+                type="button"
+                className="filter-section-toggle"
+                aria-expanded={!preferences.sections.source}
+                onClick={() => toggleSection("source")}
+              >
+                <Icon name="arrow" size={11} />
+                <span className="filter-section-title">媒介</span>
+                <span className="filter-section-hint">单选</span>
+                {activeSourceLabel && <span className="filter-section-badge">{activeSourceLabel}</span>}
+              </button>
+              {!preferences.sections.source && (
+                <div className="filter-chips" role="group" aria-label="媒介筛选">
+                  <button className="filter-chip" aria-pressed={!filter.source} onClick={() => change({ ...filter, source: "" })}>全部</button>
+                  {SOURCE_OPTIONS.map(({ id, label }) => (
+                    <button
+                      key={id}
+                      className="filter-chip"
+                      aria-pressed={filter.source === id}
+                      onClick={() => change({ ...filter, source: filter.source === id ? "" : id })}
+                    >
+                      <span>{label}</span>
+                      <small>{sourceCandidates.filter(page => matchesSourceFilter(page, id)).length}</small>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+          {showThreadStatus && (
+            <div className="filter-section">
+              <button
+                type="button"
+                className="filter-section-toggle"
+                aria-expanded={!preferences.sections.threadStatus}
+                onClick={() => toggleSection("threadStatus")}
+              >
+                <Icon name="arrow" size={11} />
+                <span className="filter-section-title">问答状态</span>
+                <span className="filter-section-hint">单选</span>
+                {activeThreadStatusLabel && <span className="filter-section-badge">{activeThreadStatusLabel}</span>}
+              </button>
+              {!preferences.sections.threadStatus && (
+                <div className="filter-chips" role="group" aria-label="问答状态筛选">
+                  <button className="filter-chip" aria-pressed={!filter.threadStatus} onClick={() => change({ ...filter, threadStatus: "" })}>全部</button>
+                  {THREAD_STATUS_OPTIONS.map(({ id, label }) => (
+                    <button
+                      key={id}
+                      className="filter-chip"
+                      aria-pressed={filter.threadStatus === id}
+                      onClick={() => change({ ...filter, threadStatus: filter.threadStatus === id ? "" : id })}
+                    >
+                      <span>{label}</span>
+                      <small>{threadStatusCandidates.filter(page => matchesThreadStatusFilter(page, id, threadStatsByPage)).length}</small>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
       <div className={`filter-height-divider${dragging ? " dragging" : ""}`} role="separator" tabIndex={0}

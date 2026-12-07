@@ -197,30 +197,151 @@ export function inferPageSourceType(
   if (page.sourceType) return page.sourceType;
   if (page.url.startsWith("https://localmark.local/")) return "markdown_doc";
   const lower = page.url.toLowerCase();
-  if (lower.includes("xiaoyuzhoufm.com/episode/")) return "podcast_transcript";
+  if (
+    lower.includes("xiaoyuzhoufm.com/episode/") ||
+    lower.includes("gcores.com/radios/") ||
+    lower.includes("podcasts.apple.com/")
+  ) {
+    return "podcast_transcript";
+  }
   if (
     (page.videoMarks && page.videoMarks.length > 0) ||
-    (page.article?.markdown &&
-      (lower.includes("bilibili.com/video") ||
-        lower.includes("youtube.com/watch") ||
-        lower.includes("youtu.be/") ||
-        lower.includes("gdcvault.com/")))
+    lower.includes("bilibili.com/video") ||
+    lower.includes("youtube.com/watch") ||
+    lower.includes("youtu.be/") ||
+    lower.includes("gdcvault.com/")
   ) {
     return "video_transcript";
   }
   return "web";
 }
 
+export function sourceTypeLabel(
+  page: Pick<Page, "url" | "sourceType" | "docOrigin" | "videoMarks" | "article">,
+): string {
+  const st = inferPageSourceType(page);
+  if (st === "video_transcript") return "视频";
+  if (st === "podcast_transcript") return "播客";
+  if (st === "markdown_doc") {
+    return page.docOrigin === "handwritten" ? "手写稿" : "AI 稿";
+  }
+  return "网页";
+}
+
+export type ContentStage = 1 | 2 | 3 | 4;
+
+export type ContentStageMeta = {
+  stage: ContentStage;
+  key: "original" | "raw_text" | "markdown" | "cleaned";
+  name: string;
+  short: string;
+  description: string;
+};
+
+export const CONTENT_STAGES: readonly ContentStageMeta[] = [
+  { stage: 1, key: "original", name: "原始", short: "原始", description: "仅保存来源链接或基础标注" },
+  { stage: 2, key: "raw_text", name: "文本", short: "文本", description: "已提取纯文本、字幕或未精校逐字稿" },
+  { stage: 3, key: "markdown", name: "Markdown", short: "MD", description: "已入库结构化 Markdown 正文" },
+  { stage: 4, key: "cleaned", name: "清洗", short: "清洗", description: "已完成 AI 精校整理成稿" },
+] as const;
+
+export function contentStageMeta(stage: ContentStage): ContentStageMeta {
+  return CONTENT_STAGES[stage - 1] ?? CONTENT_STAGES[0];
+}
+
+export function inferPageContentStage(
+  page: Pick<Page, "url" | "sourceType" | "videoMarks" | "article">,
+  opts?: {
+    markdownBody?: string;
+    hasCleanedVersion?: boolean;
+    hasTranscript?: boolean;
+  },
+): ContentStage {
+  if (opts?.hasCleanedVersion) return 4;
+  const st = inferPageSourceType(page);
+  const md = (opts?.markdownBody || page.article?.markdown || "").trim();
+  if (md) {
+    const head = md.slice(0, 600);
+    if (st === "podcast_transcript" || st === "video_transcript") {
+      if (head.includes("未精校") || head.includes("原始逐字稿")) return 2;
+      if (
+        head.includes("AI 整理") ||
+        head.includes("AI 精整") ||
+        head.includes("AI 清洗") ||
+        head.includes("## 摘要")
+      ) {
+        return 4;
+      }
+      return 3;
+    }
+    if (head.includes("AI 整理") || head.includes("AI 精整") || head.includes("AI 清洗")) {
+      return 4;
+    }
+    return 3;
+  }
+  if (
+    st === "video_transcript" &&
+    (opts?.hasTranscript || (page.videoMarks ?? []).some((m) => m.kind === "subtitle"))
+  ) {
+    return 2;
+  }
+  return 1;
+}
+
+export type PageThreadStats = {
+  open: number;
+  pendingReview: number;
+  resolved: number;
+  totalReplies?: number;
+};
+
+export function formatThreadStatsBadge(stats?: PageThreadStats | null): {
+  text: string;
+  label: string;
+  hasPending: boolean;
+  hasReview: boolean;
+  total: number;
+  done: number;
+  title: string;
+} | null {
+  if (!stats) return null;
+  const open = Math.max(0, Number(stats.open) || 0);
+  const pendingReview = Math.max(0, Number(stats.pendingReview) || 0);
+  const resolved = Math.max(0, Number(stats.resolved) || 0);
+  const total = open + pendingReview + resolved;
+  if (total === 0) return null;
+  const done = resolved;
+  const hasPending = done < total;
+  const hasReview = pendingReview > 0;
+  const repliesPart =
+    typeof stats.totalReplies === "number" && stats.totalReplies > 0
+      ? `，共 ${stats.totalReplies} 条回复`
+      : "";
+  const title = `共 ${total} 个问答：待 AI 回复 ${open}，待我验收 ${pendingReview}，已解决 ${resolved}${repliesPart}`;
+  return {
+    text: hasPending ? `${done}/${total}` : String(total),
+    label: "问答",
+    hasPending,
+    hasReview,
+    total,
+    done,
+    title,
+  };
+}
+
 export function resolvePageOpenUrl(
   page: Pick<Page, "id" | "url" | "sourceType" | "videoMarks" | "article">,
   cloudServerUrl?: string,
+  options?: { webOpenMode?: "original" | "reader" },
 ): string {
   const sourceType = inferPageSourceType(page);
+  const base = (cloudServerUrl || "").trim().replace(/\/+$/, "");
   if (sourceType !== "web") {
-    const base = (cloudServerUrl || "").trim().replace(/\/+$/, "");
     if (base) {
       return `${base}/doc/${encodeURIComponent(page.id)}`;
     }
+  } else if (options?.webOpenMode === "reader" && page.article?.markdown && base) {
+    return `${base}/doc/${encodeURIComponent(page.id)}`;
   }
   return page.url;
 }

@@ -1,16 +1,29 @@
-import type { Page } from "./model";
+import { formatThreadStatsBadge, inferPageContentStage, type Page, type PageThreadStats } from "./model";
 import { SiteIcon } from "./SiteIcon";
 import { RatingDots } from "./PageRating";
+import { StageChevron } from "./StageChevron";
+import { MediaBadge } from "./MediaBadge";
+
+export function formatCardDate(date: Date, now: Date = new Date()): string {
+  const mm = String(date.getMonth() + 1).padStart(2, "0");
+  const dd = String(date.getDate()).padStart(2, "0");
+  return date.getFullYear() === now.getFullYear()
+    ? `${mm}-${dd}`
+    : `${date.getFullYear()}-${mm}-${dd}`;
+}
 
 /** The same webpage summary in the library, sidebar and grouped highlights. */
-export function PageCard({ page, open, selected, selectedTags = [], selection, className = "" }: {
+export function PageCard({ page, open, selected, selectedTags = [], selection, threadStats, className = "" }: {
   page: Page; open: (page: Page) => void; selected?: boolean; selectedTags?: string[];
-  selection?: { checked: boolean; toggle: () => void }; className?: string;
+  selection?: { checked: boolean; toggle: () => void }; threadStats?: PageThreadStats | null; className?: string;
 }) {
   const videoCount = page.videoMarks?.length ?? 0;
   const notes = [...page.annotations, ...(page.videoMarks ?? [])].filter(mark => mark.note.trim()).length;
+  const qaBadge = formatThreadStatsBadge(threadStats);
+  const contentStage = inferPageContentStage(page);
   const createdAt = new Date(page.createdAt);
-  const createdDate = `${createdAt.getFullYear()}-${String(createdAt.getMonth() + 1).padStart(2, "0")}-${String(createdAt.getDate()).padStart(2, "0")}`;
+  const createdDate = formatCardDate(createdAt);
+  const hasStats = page.annotations.length > 0 || videoCount > 0 || Boolean(qaBadge);
   return <article className={`result-card webpage-card page-surface${(selection ? selection.checked : selected) ? " selected-article" : ""}${selection ? " multi-select-card" : ""} ${className}`}
     onClickCapture={selection ? event => {
       // Native checkbox/label clicks toggle via onChange; other card surfaces
@@ -28,6 +41,7 @@ export function PageCard({ page, open, selected, selectedTags = [], selection, c
     <SiteIcon site={page} backdrop />
     <div className="site-heading"><SiteIcon site={page} />
       <button className="title tag-page-title" title={page.title} aria-pressed={selection ? selection.checked : selected} onClick={() => open(page)}>{page.title}</button>
+      <MediaBadge page={page} />
     </div>
     <div className="page-card-meta">
       <div className="result-taxonomy">
@@ -37,15 +51,27 @@ export function PageCard({ page, open, selected, selectedTags = [], selection, c
       <RatingDots rating={page.rating} />
     </div>
     {page.comment?.trim() && <div className="result-comment"><p title={page.comment}>{page.comment.replace(/\s+/g, " ").trim()}</p></div>}
-    <div className={`page-card-footer${page.annotations.length || videoCount ? " has-stats" : ""}`}>
-      {(page.annotations.length > 0 || videoCount > 0) && <div className="result-stats" aria-label={`${page.annotations.length} 条高亮${videoCount ? `，${videoCount} 条视频标注` : ""}${notes ? `，${notes} 条批注` : ""}`}>
+    <div className={`page-card-footer${hasStats ? " has-stats" : ""}`}>
+      {hasStats && <div className="result-stats" aria-label={`${page.annotations.length} 条高亮${videoCount ? `，${videoCount} 条视频标注` : ""}${notes ? `，${notes} 条批注` : ""}${qaBadge ? `，${qaBadge.text} ${qaBadge.label}` : ""}`}>
         {page.annotations.length > 0 && <span><strong>{page.annotations.length}</strong><span>高亮</span></span>}
         {videoCount > 0 && <span><strong>{videoCount}</strong><span>视频</span></span>}
         {notes > 0 && <span><strong>{notes}</strong><span>批注</span></span>}
+        {qaBadge && (
+          <span
+            className={`result-stat-qa${qaBadge.hasReview ? " has-review" : qaBadge.hasPending ? " has-pending" : " all-done"}`}
+            title={qaBadge.title}
+          >
+            <strong>{qaBadge.text}</strong>
+            <span>{qaBadge.label}</span>
+          </span>
+        )}
       </div>}
-      <time className="page-card-date" dateTime={page.createdAt} title={`创建时间：${createdAt.toLocaleString("zh-CN")}`}>
-        {createdDate}
-      </time>
+      <div className="page-card-footer-right">
+        <StageChevron stage={contentStage} variant="compact" />
+        <time className="page-card-date" dateTime={page.createdAt} title={`创建时间：${createdAt.toLocaleString("zh-CN")}`}>
+          {createdDate}
+        </time>
+      </div>
     </div>
   </article>;
 }

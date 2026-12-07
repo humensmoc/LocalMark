@@ -12,6 +12,7 @@ import {
   type Library,
   type Mark,
   type Page,
+  type PageThreadStats,
 } from "./model";
 import { CLOUD_AUTH_STORAGE_KEY, DEFAULT_CLOUD_SERVER } from "./cloud-store";
 import { request, type Request } from "./protocol";
@@ -130,7 +131,7 @@ function Dashboard() {
   useEffect(() => {
     detail.current?.scrollTo(0, 0);
   }, [selectedId]);
-  useEffect(() => { setCheckedIds([]); }, [query, filter.category, JSON.stringify(filter.ratings), JSON.stringify(filter.tags)]);
+  useEffect(() => { setCheckedIds([]); }, [query, filter.category, JSON.stringify(filter.ratings), JSON.stringify(filter.tags), filter.source, filter.threadStatus]);
   useEffect(() => {
     if (!lib.taxonomy) return;
     setContentFilter(old => {
@@ -139,8 +140,13 @@ function Dashboard() {
       return JSON.stringify(old) === JSON.stringify(next) ? old : next;
     });
     setFilter(old => {
-      const next = { category: lib.taxonomy!.categories.some(x => x.id === old.category) ? old.category : "",
-        tags: old.tags.filter(id => lib.taxonomy!.tags.some(x => x.id === id)), ...(old.ratings?.length ? { ratings: old.ratings } : {}) };
+      const next = {
+        category: lib.taxonomy!.categories.some(x => x.id === old.category) ? old.category : "",
+        tags: old.tags.filter(id => lib.taxonomy!.tags.some(x => x.id === id)),
+        ...(old.ratings?.length ? { ratings: old.ratings } : {}),
+        ...(old.source ? { source: old.source } : {}),
+        ...(old.threadStatus ? { threadStatus: old.threadStatus } : {}),
+      };
       return JSON.stringify(next) === JSON.stringify(old) ? old : next;
     });
   }, [taxonomyToken(lib)]);
@@ -161,25 +167,28 @@ function Dashboard() {
     (a, b) => tagCounts.get(b)! - tagCounts.get(a)! || a.localeCompare(b),
   );
   const [cloudServerUrl, setCloudServerUrl] = useState(DEFAULT_CLOUD_SERVER);
-  const [sourceFilter, setSourceFilter] = useState<
-    "" | "web" | "video_transcript" | "podcast_transcript" | "markdown_ai" | "markdown_handwritten"
-  >("");
+  const [threadStatsByPage, setThreadStatsByPage] = useState<Record<string, PageThreadStats>>({});
   useEffect(() => {
     void chrome.storage?.local?.get(CLOUD_AUTH_STORAGE_KEY).then((bag) => {
       const auth = bag?.[CLOUD_AUTH_STORAGE_KEY] as { serverUrl?: string } | undefined;
       if (auth?.serverUrl) setCloudServerUrl(auth.serverUrl);
     }).catch(() => {});
+    const loadStats = () => {
+      void chrome.runtime.sendMessage({ type: "cloud-threads-stats" }).then((resp) => {
+        if (resp?.ok && resp.data?.stats) {
+          setThreadStatsByPage(resp.data.stats as Record<string, PageThreadStats>);
+        }
+      }).catch(() => {});
+    };
+    loadStats();
+    const onMsg = (m: { type?: string }) => {
+      if (m?.type === "threads-changed") loadStats();
+    };
+    chrome.runtime.onMessage.addListener(onMsg);
+    return () => chrome.runtime.onMessage.removeListener(onMsg);
   }, []);
   const needle = query.trim().toLocaleLowerCase();
-  const matchesSource = (p: Page) => {
-    if (!sourceFilter) return true;
-    const st = inferPageSourceType(p);
-    if (sourceFilter === "markdown_ai") return st === "markdown_doc" && (p.docOrigin || "ai_generated") === "ai_generated";
-    if (sourceFilter === "markdown_handwritten") return st === "markdown_doc" && p.docOrigin === "handwritten";
-    return st === sourceFilter;
-  };
   const matches = (p: Page) =>
-    matchesSource(p) &&
     [
       p.title,
       p.url,
@@ -243,31 +252,6 @@ function Dashboard() {
           aria-label={view === "pages" ? "搜索文章" : `搜索${viewInfo.label}`}
           placeholder={catalogKind ? "搜索名称或说明…" : "搜索标题、标签、评论或摘录…"}
           value={query} onChange={(e) => setQuery(e.target.value)} />
-        {view === "pages" && (
-          <select
-            className="dashboard-source-select"
-            aria-label="按来源类型筛选"
-            value={sourceFilter}
-            onChange={(e) =>
-              setSourceFilter(
-                e.target.value as
-                  | ""
-                  | "web"
-                  | "video_transcript"
-                  | "podcast_transcript"
-                  | "markdown_ai"
-                  | "markdown_handwritten",
-              )
-            }
-          >
-            <option value="">全部来源</option>
-            <option value="web">网页</option>
-            <option value="video_transcript">视频</option>
-            <option value="podcast_transcript">播客</option>
-            <option value="markdown_ai">本地 AI 稿</option>
-            <option value="markdown_handwritten">本地手写稿</option>
-          </select>
-        )}
         <div className="dashboard-actions">
           <MetadataImport onImported={result => {
             setLib(result.library);
@@ -312,7 +296,7 @@ function Dashboard() {
             selection={multiSelect ? { ids: checkedIds, toggle: id => setCheckedIds(old => old.includes(id) ? old.filter(x => x !== id) : [...old, id]) } : undefined}
             selectionControls={summary => <BulkToolbar key={JSON.stringify([query, filter])} summary={summary} lib={lib} selected={checkedIds}
               active={multiSelect} toggleMode={() => { setMultiSelect(old => !old); setCheckedIds([]); }}
-              visible={pages.filter(p => matches(p) && matchesTagFilter(p, filter, lib.taxonomy))}
+              visible={pages.filter(p => matches(p) && matchesTagFilter(p, filter, lib.taxonomy, threadStatsByPage))}
               select={setCheckedIds} mutate={mutate} />}
             pages={pages}
             categories={categories}
@@ -324,6 +308,9 @@ function Dashboard() {
             selectedId={selectedId}
             compactCards
             showRatingFilter
+            showSourceFilter
+            showThreadStatusFilter
+            threadStatsByPage={threadStatsByPage}
             filterDivider={layout.filterDivider}
             open={(p) => {
               const st = inferPageSourceType(p);

@@ -3,7 +3,7 @@ import {
   useRef,
   type ReactNode,
 } from "react";
-import type { Page, Taxonomy } from "./model";
+import type { Page, PageThreadStats, Taxonomy } from "./model";
 import { CardFlow } from "./CardFlow";
 import { PageCard } from "./PageCard";
 
@@ -28,6 +28,9 @@ export function TagBrowser({
   navigation,
   sidebarFooter,
   showRatingFilter = false,
+  showSourceFilter = false,
+  showThreadStatusFilter = false,
+  threadStatsByPage,
 }: {
   pages: Page[];
   categories: string[];
@@ -46,10 +49,13 @@ export function TagBrowser({
   navigation?: ReactNode;
   sidebarFooter?: ReactNode;
   showRatingFilter?: boolean;
+  showSourceFilter?: boolean;
+  showThreadStatusFilter?: boolean;
+  threadStatsByPage?: Record<string, PageThreadStats>;
 }) {
   const resultsRef = useRef<HTMLDivElement>(null);
   const searched = pages.filter((p) => matches(p));
-  const results = searched.filter(p => matchesTagFilter(p, filter, taxonomy));
+  const results = searched.filter(p => matchesTagFilter(p, filter, taxonomy, threadStatsByPage));
   const selectionKey = JSON.stringify(filter);
   useEffect(() => {
     resultsRef.current?.scrollTo(0, 0);
@@ -61,6 +67,9 @@ export function TagBrowser({
       <TagFilters pages={pages} categories={categories} tags={tags} filter={filter}
         change={change} matches={matches} taxonomy={taxonomy}
         showRating={showRatingFilter}
+        showSource={showSourceFilter}
+        showThreadStatus={showThreadStatusFilter}
+        threadStatsByPage={threadStatsByPage}
         storageKey={navigation ? "localmark.filters.dashboard.pages" : "localmark.filters.sidepanel.tags"} />
       {selectionControls ? selectionControls(<b role="status">{results.length} 个网页</b>) : <div className="result-heading">
         <b role="status">{results.length} 个网页</b>
@@ -86,7 +95,8 @@ export function TagBrowser({
           <PageCard key={p.id} page={p} open={open}
             selected={selectedId === undefined ? undefined : p.id === selectedId}
             selectedTags={p.tags.filter(tag => filter.tags.includes(taxonomy ? taxonomy.tags.find(x => x.name === tag)?.id ?? tag : tag))}
-            selection={selection ? { checked: selection.ids.includes(p.id), toggle: () => selection.toggle(p.id) } : undefined} />
+            selection={selection ? { checked: selection.ids.includes(p.id), toggle: () => selection.toggle(p.id) } : undefined}
+            threadStats={threadStatsByPage?.[p.id]} />
         ))}</ResultCards>
       </div>
     </div>
