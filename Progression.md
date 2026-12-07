@@ -4,13 +4,199 @@
 
 ## 阅读说明
 
-- 当前核对版本：**0.3.77**。package、lock 顶层/根包及 public/dist manifest 一致，构建版本为 0.3.77。重新加载扩展并刷新网页后应核对侧栏底部 v0.3.77；本地验证不代表用户当前页面已更新。
+- 当前核对版本：**0.4.0**。package、lock 顶层/根包及 public/dist manifest 一致，构建版本为 0.4.0。重新加载扩展并刷新网页后应核对侧栏底部版本 0.4.0；本地验证不代表用户当前页面已更新。
 - 早期使用 `1.0.0`—`1.0.10`，2026-09-17 明确尚未正式发布，纠正为 `0.1.10`，之后使用 `0.x.y`。以下保留真实旧编号，按演进时间倒序，而非按主版本数值排序。
 - 历史依据为 Codex 对话、当前仓库 Git 历史及 [TESTING.md](TESTING.md)。下文“历史验证”仅转述当时记录，本次建档没有重新运行产品测试。对话来源编号见文末。
 - `0.2.9`、`0.2.18` 是可确认的中间构建；`0.2.19` 已交付卡片调整，但翻译功能最终以 `0.2.21` 整合交付。不能把版本递增次数等同于独立发布次数。
 - 每版写明实际改动、验证和限制。无插件功能改动的讨论、文档调整与排查，在当前版本的“会话补充”中按回合追加；待办不计作已实现功能。
 
+## 0.4 系列：全媒介闭环与文档版本化
+
+### 0.4.0 · 2026-12-08 · 首个 0.4 版本：汇总 0.3.78–0.3.85 未提交功能并升级版本
+
+- 原因：`0.3.78`–`0.3.85` 的功能此前只在本地开发与线上部署，尚未提交 Git；用户决定将这批改动与最新的文档清洗/播客导入改造合并，作为首个 `0.4.x` 版本统一收口，再拆分提交并评估上线。
+- 范围：全媒介划词弹窗统一与网页/视频 AI 追问闭环、卡片问答指标、四阶段进度条、仪表盘媒介/问答筛选、卡片底栏紧凑与窄卡自适应、三端媒介图标、网页版批注就地编辑与双击颜色保存、文档版本存档与 AI 清洗/重新清洗、播客导入复用文档清洗链路并去除正文时间码。逐项细节见 `0.3.78`–`0.3.85` 各条目。
+- 版本与构建：从 `0.3.85` 升至 `0.4.0`，同步 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json`；`npm run build`、`npm run build:web` 通过，`dist/manifest.json` 为 `0.4.0`，网页端产出 `index-B9iguSlg.js` 与 `index-C0S2QHjc.css`。
+- 验证：Vitest **37 个文件、321 项全部通过**；服务端 pytest **26/26 通过**。
+- 未完成：尚未提交 Git、尚未推送 `origin/master`、尚未把 0.4.0 的 `server/static/` 与完整 `server/app/` 部署到 `liserverlite`；线上目前只单独同步过播客导入与文档清洗相关服务端文件。commit 拆分方案待用户确认。
+
+#### 会话补充
+
+- 2026-12-08 · `commit-split-plan-revised`：按 `git-split-commit-and-sync` 重新拆分本地改动。上一版 7 组把版本级功能合并过粗，且未说明共享文件的 hunk 暂存方式；本次改为 9 个原子提交（0.3.78 扩展划词/AI 闭环、0.3.78 Web 阅读器/上传、0.3.79 扩展默认 Key、0.3.79–0.3.81 服务端文档版本与清洗、0.3.80–0.3.83 扩展卡片/筛选/四阶段/图标、0.3.80–0.3.85 Web 卡片与批注、播客服务端、文档、0.4.0 发布构建），并明确 `PageCard.tsx`、`ui.css`、`model.ts`、`App.tsx`、`DocumentReader.tsx`、`styles.css`、`Progression.md` 等共享文件用 `git add -p` 按版本拆分；`dist/` 与 `server/static/` 因无法还原中间构建，统一留在最终 release commit。方案待用户确认后执行，尚未提交或推送。
+- 2026-12-08 · `commit-message-format-correction`：用户指出 commit message 应使用中文，且每条必须以 `- `（短横线加空格）开头。核对 `git-split-commit-and-sync` 的 Commit Message 规范第 1 条确实写明 `- <type>[(scope)]: <具体改动摘要>`（开头固定加 `- `），上一版遗漏；已按此重列 9 条中文标题，分组与文件范围不变，仍待用户确认后提交。
+
 ## 0.3 系列：字幕段落阅读与标注交互
+
+### 0.3.85 · 2026-12-08 · 网页版全屏阅读批注交互：不再自动弹侧栏、点击高亮就地编辑、颜色双击直存
+
+- 原因：用户反馈服务器端（网页版全屏精读）批注四个问题：①每次保存批注后右侧「标注与 AI 追问」栏被强制展开；②保存后再点这条高亮，不会出现编辑界面（原实现只是把侧栏里的线程卡片展开）；③编辑面板不需要再展示一段原文引用；④小面板里双击颜色应直接用该颜色标注，不必先判断是否需要 AI 回复。
+- 新增与改动：
+  - **保存不再强制展开侧栏（`web/src/DocumentReader.tsx`）**：`handleSaveDraft` 移除 `setThreadsOpen(true)` / `setStatusFilter("all")`，用户手动收起侧栏后批注不会再把它顶开；新建线程仍写入 `threads` 状态并保持高亮即时渲染。
+  - **点击高亮改为就地编辑面板（`web/src/DocumentReader.tsx`、`web/src/ArticleMarkdown.tsx`、`web/src/annotationEdit.ts`）**：
+    - `ArticleMarkdown` 的 `onHighlightClick` 签名扩展为 `(targetId, el?)`，把被点击的 `<mark>` 元素一并回传，用于把面板定位到高亮下方；
+    - 新增 `EditDraft` 状态、`editPanelRef`、`handleSaveEdit`；面板沿用 `.lm-selection-composer` 外观（`.lm-annotation-editor`），只含顶部颜色行、输入框和底部「保存 / 待处理」两个按钮，不展示原文引用；
+    - 线程内批注保存走 `PATCH /api/v1/threads/{id}`（`question` + `color`，点「待处理」时附 `status=open`，由服务端自动置 `need_ai`）；仅存在于页面数据、尚无线程的高亮（`local:<markId>`）首次保存时通过 `POST /api/v1/threads` 带 `annotationId` 关联生成笔记型线程，此后同样可反复编辑；
+    - 目标解析抽为纯函数 `resolveAnnotationEditTarget`（`web/src/annotationEdit.ts`），线程与页面高亮两种来源统一返回可编辑字段，未知目标返回 `null`；
+    - 点击时若正处于划词状态（例如双击选中高亮里的词语）则不弹编辑面板，避免与新建批注面板叠加；开始划选新批注时也会关闭已打开的编辑面板。
+  - **颜色双击直存（`web/src/DocumentReader.tsx`）**：新划选面板双击任一颜色立即以该颜色保存（`needAi=false`）；编辑面板双击颜色立即 `PATCH` 新颜色并关闭面板，不改动已有 AI 状态与回复；两处都补了 `title` 提示「双击直接用该颜色标注」。
+  - **高亮颜色以线程为准（`web/src/ArticleMarkdown.tsx`）**：内联 `==高亮==` 的颜色改为优先取已关联线程的 `color`，其次才用原始标注颜色，使编辑颜色后正文立即变色。
+  - **视频/播客/文档全屏一致覆盖**：视频整理稿、播客文字稿与本地 Markdown 在网页版均通过 `DocumentReader` + `ArticleMarkdown` 渲染，因此上述修复对视频全屏标注同样生效；扩展端视频全屏（`src/VideoTranscript.tsx` 的 `renderSentenceWithMarks`）本来就点击高亮即打开编辑面板，本轮未改动。
+  - **样式（`web/src/styles.css`）**：新增 `.lm-annotation-editor textarea { max-height: 40vh; }`，长批注不出屏。
+  - **测试（`tests/annotation-edit-target.test.ts`）**：新增 3 项单测，覆盖线程目标解析、页面高亮目标解析（含颜色兜底）与未知/空目标。
+- 从 `0.3.84` 递增至 `0.3.85`，同步 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json`，重建 `dist` 与 `server/static/`（`index-C0S2QHjc.css`、`index-BTbKejmu.js`）。
+- 验证：`npx tsc --noEmit` 通过；`npm run build`、`npm run build:web` 通过；Vitest **37 个文件、321 项全部通过**；已 `rsync` `server/static/` 至 `liserverlite:/opt/apps/localmark/static/` 并重启 `localmark-api.service`，服务 `active`，`/api/health` 返回 `{"ok":true,"service":"localmark-api"}`，线上首页已引用新资源哈希 `index-BTbKejmu.js`，且线上产物中含新面板文案。
+- 未验证：真实浏览器中重载页面后的现场交互（保存不弹侧栏、点击已批注高亮弹出编辑面板、双击颜色直存、视频整理稿标注表现一致）需用户强刷缓存后确认；本轮未提交 Git。
+
+#### 会话补充
+
+- 2026-12-08 · `podcast-import-doc-clean-unification`：按用户目标「新导入播客稿与重新清洗稿一致、正文无时间码」落地服务端改造：①`server/app/services/podcast.py` 新增 `PODCAST_IMPORT_CLEAN_INSTRUCTION`（正文不要时间码、章节标题 `## 章节名（MM:SS）`、10–14 章、`###` 小节、官方时间轴进 `> **参考注释**`、忠实不压缩），播客导入在 ASR 完成后先写入原始逐字稿页面并记录 v1，再调用 `doc_clean` 清洗并轮询，成功后 v2 标记「AI 整理成稿」，失败则保留原始稿并在任务阶段说明；原 `video_clean` 路径仅作为无 `doc_clean` 服务时的兼容回退。②`server/app/services/doc_clean.py` 的 `submit_clean_job`/`_run_job` 增加可选 `step_label` 覆盖，供播客版本命名。③本地用线上 `d4d5d10144311ff2` 的 v1 原始稿（69,037 字符）按同一 `_clean_markdown_pass` 逻辑实跑并迭代指令，最终版输出 46,680 字符、14 个带 `（MM:SS）` 的一级章节、0 个段首时间码、14 个 `参考注释` 块，正文长度校验通过；`pytest` **26/26 通过**。已 `rsync` `podcast.py`、`doc_clean.py` 至 `liserverlite:/opt/apps/localmark/app/services/` 并重启 `localmark-api.service`，服务 `active`，`/api/health` 返回 `{"ok":true}`。未验证：线上真实新导入一轮完整 ASR + 清洗的效果待用户实测；本轮为服务端改动，不重建 `dist`，插件版本随当前 `0.3.85`。
+
+### 0.3.84 · 2026-12-08 · 网页版卡片右上角媒介标识贴齐卡片右缘
+
+- 原因：用户反馈网页版列表卡片右上角的媒介标识（播客麦克风、AI 稿星芒等）紧跟在标题后面，标题只有一行时如图标浮在卡片中部，没有像扩展仪表盘和侧边栏那样贴齐卡片右缘。
+- 新增与改动：`web/src/styles.css` 新增 `.lm-card-head > .lm-card-title { flex: 1 1 auto; min-width: 0; }`。网页版卡片头部原本是 `[站点图标][标题][媒介标识]` 的 flex 行，标题没有 `flex-grow`，宽度只取内容宽度，媒介标识因此紧随标题；改为标题占满剩余宽度后，54px 预留槽位被推到内容区右缘。选择器限定在 `.lm-card-head` 下，避免影响分享管理面板等同样使用 `.lm-card-title` 的场景；悬停展开短词与标题零抖动逻辑未改。
+- 从 `0.3.83` 递增至 `0.3.84`，同步 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json`，重建 `dist` 与 `server/static/`。
+- 验证：`npm run build`、`npm run build:web` 通过（产出 `index-Bh-b4KWB.css`、`index-D2UIJAfi.js`）；Vitest **36 个文件、318 项全部通过**；已 `rsync` `server/static/` 至 `liserverlite:/opt/apps/localmark/static/` 并重启 `localmark-api.service`，服务 `active`，`/api/health` 返回 `{"ok":true,"service":"localmark-api"}`；线上页面显示 `Web v0.3.84`，实测首屏 30 张卡片媒介标识右缘与卡片内容右缘偏差均为 `0px`（单行与两行标题均对齐）。
+- 未验证：扩展端仪表盘/侧边栏本轮未改样式，其既有右对齐行为需重载扩展 `v0.3.84` 后现场确认；用户浏览器若命中旧缓存需强刷网页。
+
+#### 会话补充
+
+- 2026-12-08 · `podcast-import-and-reclean-status-inspection`：只读核查 `liserverlite` 上三件事的实况并答复用户。①极乐迪斯科《地理与历史》播客此前两次失败（`b2f8f68d1ac4480b` 00:40:41、`31580de25284424d` 00:51:13）均为 `systemctl` 重启（部署）打断，非转写错误；第三次任务 `65bef400fb404ec1` 自 00:52:26 正常执行，00:52–01:01 下载 94MB 音频并转码 188MB WAV，01:01–01:10 完成 SenseVoice 识别（566 段），01:10–01:13 完成 16 段 DeepSeek 整理并入库（`page_id=d4d5d10144311ff2`），状态 `AI 精整与入库完成`。②原型 `180cb88dcab23d84` 从 v1 重洗成功（`dfe8dd5c9197434b9eaeeb79ccbda87f`，11/11 段，生成 v4）。③极乐迪斯科 `0134340a8ff7397d` 从 v1 重洗失败（`9f6df490c97a49ccae347d4efaea16c2`，0/11 段，`The read operation timed out`，`doc_clean.py` 单块请求 `timeout=240`），未生成新版本、v3 保持 40098 字，可直接重试。另核查到内存 3.5GB 中 swap 2GB 已满、`/tmp` 留有 3 份中断任务临时目录约 663MB、磁盘占用 84%。本轮仅只读排查与答复，无插件功能改动，版本保持 `0.3.84`，不重建 `dist`。
+- 2026-12-08 · `podcast-timestamp-prompt-verification`：用户质疑新导入播客 `d4d5d10144311ff2` 的 AI 稿为何仍出现 `[MM:SS]` 时间码。核查确认该页 v2「AI 整理成稿」由播客导入链路生成：`server/app/services/podcast.py` 的 `HERMES_PODCAST_CLEAN_RULES` 明确要求章节标题带 `（MM:SS–MM:SS）`、正文每段以 `**[MM:SS]**` 开头，`server/app/services/video_clean.py` 的 `CHUNK_SYSTEM_PROMPT` 第 6 条也强制段首时间码；而「不要时间戳」规则位于 `server/app/services/doc_clean.py`（`NO_TIMESTAMP_INTENT_RE` 与默认清洗规范），只作用于「AI 清洗 / 重新清洗」链路，两条链路的格式规范此前未统一。附带发现摘要目录编号不连续（01/02…01/09/10/09/08/15），因摘要提示词期望正文为 `### 编号. 标题（MM:SS）`，实际正文使用中文序号。本轮仅只读核查与解答，无插件功能改动，版本保持 `0.3.84`，不重建 `dist`。
+- 2026-12-08 · `clean-prompts-inventory-docs`：按用户要求盘点清洗提示词并输出两份审阅文档：`localmark-prompts-doc-clean.md`（文档清洗 / 重新清洗链路：`DOC_CLEAN_SYSTEM_PROMPT`、`DOC_BLUEPRINT_SYSTEM_PROMPT`、`MARK_ALIGN_SYSTEM_PROMPT`，短/长文流程、参数、校验与重试、用户消息模板）与 `localmark-prompts-podcast-video.md`（播客 / 视频整理链路：`PREPASS_SYSTEM_PROMPT`、`CHUNK_SYSTEM_PROMPT`、`SUMMARY_SYSTEM_PROMPT`、`HERMES_PODCAST_CLEAN_RULES`，三阶段流程、参数、时间码强制与目录编号问题）。结论为两条链路共 6 个 system prompt 加 1 条播客覆盖规范：文档链路支持用户指令且默认正文不留时间戳，播客链路不支持指令、强制时间码且无重试。本轮仅文档整理，无插件功能改动，版本保持 `0.3.84`，不重建 `dist`；两份文档生成在 `/Users/ahs/.hermes/cache/scratch/`，未写入仓库。
+- 2026-12-08 · `podcast-vs-doc-clean-prompt-replace-assessment`：评估「直接用文档清洗提示词替换播客整理提示词」的可行性。结论为不可做字符串级直接替换：文档提示词面向整篇 Markdown 与 `[Bxxx]` 蓝图分章，播客链路输入是 `[MM:SS]` 字幕批次且无蓝图/摘要阶段；两套时间码规范相反；`SUMMARY_SYSTEM_PROMPT` 期望 `### 编号.` 与文档链路的 `##` 章节冲突；播客链路缺少用户指令入口、正文校验、自动重试与版本机制，换提示词不会带来这些能力。给出三级方案：A 抽共享格式规范只统一风格；B 给播客导入加整理指令并修正摘要编号；C 播客先落原始稿页面再复用 `doc_clean` 全流程。本轮仅方案评估，无插件功能改动，版本保持 `0.3.84`，不重建 `dist`。
+
+### 0.3.83 · 2026-12-08 · 三端统一「风格 3 实心单色分色媒介图标 + 形态 C 预留悬停展开」及网页版卡片样式同步上线
+
+- 原因：落实用户定稿的 **风格 3（实心微雕 Solid）+ 形态 C（无框纯图标、右侧预留 54px 槽位、悬停在图标右侧展开短词且标题零抖动）+ 鲜明分色** 媒介角标方案，并将网页版列表卡片同步统一为方案 C 紧凑底栏与四阶段进度条，部署至线上解决网页版仍停留在 `Web v0.3.79` 的问题。
+- 新增与改动：
+  - **共享媒介图标组件（`src/MediaBadge.tsx`）**：
+    - 新增 `MediaBadge` 与 `resolveMediaBadgeKind`，为 5 类媒介提供统一实心微雕 SVG 图标（网页地球仪 / 视频播放框 / 播客麦克风 / AI 稿星芒 / 手写稿钢笔）及独立鲜明分色（深色：`#60a5fa` / `#fb7185` / `#fbbf24` / `#c084fc` / `#34d399`；浅色同步高对比色阶）；
+    - 采用无边框纯图标 + 右侧固定预留 `54px` 槽位，常态图标靠右对齐，悬停或聚焦卡片时在图标右侧平滑展开短词，左侧标题宽度恒定不抖动。
+  - **扩展与网页版三端统一（`src/PageCard.tsx`、`src/ui.css`、`web/src/App.tsx`、`web/src/styles.css`）**：
+    - 扩展侧边栏、扩展仪表盘与网页版卡片右上角统一替换为 `MediaBadge`；
+    - 网页版卡片同步启用方案 C 底栏（当年日期简写 `MM-DD` / 跨年 `YYYY-MM-DD`、统计数字 `16px`、`.lm-page-card` 启用 `container-type: inline-size` 窄卡自动隐藏四阶段短词）并展示 `StageChevron` 四阶段进度。
+  - **测试（`tests/selection-popover-and-qa-stats.test.ts`）**：新增 `resolveMediaBadgeKind` 五类媒介归类单测。
+  - **线上部署（`liserverlite`）**：已将最新 `server/app/`（含 `0.3.80` 四阶段 `contentStage` 字段）与 `server/static/`（`index-Cc0rdh7I.js`、`index-1TU8jA3T.css`）同步至 `liserverlite:/opt/apps/localmark/` 并重启 `localmark-api.service`。
+- 从 `0.3.82` 递增至 `0.3.83`，同步 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json`，重建 `dist` 与 `server/static/`。
+- 验证：`npm run build` 通过（`dist/manifest.json` 为 `0.3.83`）；`npm run build:web` 通过（产出 `index-Cc0rdh7I.js`、`index-1TU8jA3T.css`）；Vitest **36 个文件、318 项全部通过**；线上 `localmark-api.service` `active`，`https://localmark.humensmoc.com/api/health` 返回 `{"ok":true,"service":"localmark-api"}`，线上首页已返回最新静态资源哈希。
+- 未验证：真实 Chrome 重载扩展 `v0.3.83` 并强刷线上网页版（核对 `Web v0.3.83`）现场查看三端实心分色媒介图标、悬停展开无抖动及四阶段进度条待用户确认。
+
+### 0.3.82 · 2026-12-08 · 卡片底栏方案 C 单行精简与窄卡自适应防挤压
+
+- 原因：按用户选定的方案 C 解决窄卡（仪表盘 3 列或侧边栏）底栏统计数字被迫竖排叠放及右侧日期贴边裁切问题，在不增加卡片垂直高度的前提下提升宽度缩放稳定性。
+- 新增与改动：
+  - **日期精简（`src/PageCard.tsx`）**：新增 `formatCardDate`，当年条目简写为 `MM-DD`（跨年保留 `YYYY-MM-DD`），悬停 tooltip 仍展示完整创建时间。
+  - **底栏紧凑样式与容器查询自适应（`src/ui.css`）**：
+    - `.webpage-card` 启用 `container-type: inline-size`（`container-name: webpage-card`）；
+    - 仅针对 `.webpage-card` 将统计数字收小至 `16px`、标签 `11px` 并收紧间距（保持分类/标签目录卡片原有 `25px` 大数字不变），`.page-card-footer-right` 增加 `min-width: 0; max-width: 100%` 防溢出；
+    - 通过 `@container webpage-card (max-width: 245px)` 在窄卡宽度下自动隐藏四阶段短词，仅保留 4 个微缩箭头（悬停查看完整阶段说明）。
+  - **测试（`tests/selection-popover-and-qa-stats.test.ts`）**：新增 `formatCardDate` 当年/跨年格式单测。
+- 从 `0.3.81` 递增至 `0.3.82`，同步 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json` 并重建 `dist`。
+- 验证：`npm run build` 通过（`dist/manifest.json` 为 `0.3.82`）；Vitest **36 个文件、317 项全部通过**。
+- 未验证：真实 Chrome 重载 `v0.3.82` 并刷新仪表盘/侧边栏，在不同窗口宽度下核对卡片底栏单行精简与窄卡自动隐藏阶段短词效果待用户现场确认。
+
+#### 会话补充
+
+- 2026-12-08 · `media-icon-and-unified-card-mockup`：向用户说明线上网页版尚未显示四阶段进度是因为线上仍停留在 `Web v0.3.79`（`0.3.80` 起的网页端静态资源与服务端字段尚未部署至 `liserverlite`），并按要求制作可交互选型 Mockup（`media_icon_and_unified_card_mockup.html`），覆盖 4 套风格统一的纯单色 SVG 媒介图标（极简细线 / 单色轻透 Duotone / 实心微雕 / 几何徽标，对应网页、视频、播客、AI 稿、手写稿 5 类）、3 种右上角角标形态（纯图标 / 轻底微框 / 悬停展开短词）以及深浅主题三端统一卡片预览，待用户选定方案后统一改造扩展与网页版并部署。本轮仅样式方案 Mockup，无插件功能改动，版本保持 `0.3.82`，不重建 `dist`。
+- 2026-12-08 · `media-icon-distinct-colors-and-doc-origin-qa`：按用户反馈更新 `media_icon_and_unified_card_mockup.html`，为 5 类媒介图标分配独立分色（网页蓝、视频玫红、播客琥珀橙、AI 稿紫罗兰、手写稿翡翠绿）并增加「鲜明分色 / 柔和低饱和」切换；同时解答「AI 稿与手写稿的区别」（底层均为 `markdown_doc`，共享全屏阅读、标注、AI 追问与清洗能力，区别仅在于 `docOrigin` 来源语义及筛选/角标分类）。本轮仅 Mockup 调整与问答，无插件功能改动，版本保持 `0.3.82`，不重建 `dist`。
+- 2026-12-08 · `inspect-recleaned-podcast-docs-structure`：只读核查线上 `liserverlite` 数据库中两篇重洗后的机核播客文档（`180cb88dcab23d84`《原型 Vol.0｜原型是什么？》v3 与 `0134340a8ff7397d`《探寻《极乐迪斯科》的创作源流》v3）及 `doc_clean_jobs` 历史，向用户说明当前文档结构：两篇均由「头部元信息 + 前半篇机核官方时间轴注释卡片（占全篇约 50%–65%）+ 后半篇主播真实口述逐字稿」拼接而成，具体正文分别自 `## 原始逐字稿（未精校）`（L289）与 `## 极乐迪斯科创作源流：从《No Truce with the Furies》到塔林`（L477）开始；同时定位新版蓝图清洗未将官方时间轴融入正文的根因为 v3 是基于已被旧版改名的 v2（而非 v1 原始逐字稿）继续清洗，导致 `extract_reference_and_body` 未命中分离标记，建议切回 v1 重新清洗。本轮仅只读排查与解答，无插件功能改动，版本保持 `0.3.82`，不重建 `dist`。
+- 2026-12-08 · `media-icon-hover-reserved-slot-mockup`：按用户反馈将 `media_icon_and_unified_card_mockup.html` 的「形态 C」改为无边框纯图标 + 右侧固定预留 `54px` 槽位（设为默认选中），常态图标靠右对齐、悬停时在图标右侧平滑展开短词，左侧标题宽度始终恒定不回流抖动。本轮仅 Mockup 调整，无插件功能改动，版本保持 `0.3.82`，不重建 `dist`。
+
+### 0.3.81 · 2026-12-07 · 仪表盘「媒介」与「问答状态」筛选并入「筛选网页」面板
+
+- 原因：仪表盘顶栏此前新增的「全部媒介」与「全部问答状态」两个原生下拉框缺少样式且在顶栏换行拉宽，视觉割裂。按用户反馈将其从顶栏移除，改为统一风格的胶囊子分组放入「筛选网页」折叠面板下方。
+- 新增与改动：
+  - **筛选模型与胶囊子分组（`src/TagFilters.tsx`、`src/TagBrowser.tsx`）**：
+    - `TagFilter` 新增 `source` 与 `threadStatus` 可选字段，`matchesTagFilter` 统一支持按媒介（网页 / 视频 / 播客 / 本地 AI 稿 / 本地手写稿）与问答状态（待 AI 回复 / 待我验收 / 已解决）过滤；
+    - `TagFilters` 新增 `showSource` / `showThreadStatus` 开关，在「小标签」下方渲染「媒介（单选）」与「问答状态（单选）」两个可折叠胶囊子分组，带交叉过滤计数、折叠态已选徽章、纳入「已选 N 项」统计与「清空筛选」一键重置，并持久化各分组折叠状态。
+  - **仪表盘顶栏清理与联动（`src/dashboard.tsx`）**：
+    - 移除顶栏 `.dashboard-source-select` 两个原生 `<select>` 下拉框；
+    - `TagBrowser` 开启 `showSourceFilter` 与 `showThreadStatusFilter`，批量选择重置、`BulkToolbar` 可见项及分类数据更新均与新筛选字段保持联动。
+  - **测试（`tests/selection-popover-and-qa-stats.test.ts`）**：新增 `matchesTagFilter` 针对媒介与问答状态筛选的单测。
+- 从 `0.3.80` 递增至 `0.3.81`，同步 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json` 并重建 `dist`。
+- 验证：`npm run build` 通过（`dist/manifest.json` 为 `0.3.81`）；Vitest **36 个文件、316 项全部通过**。
+- 未验证：真实 Chrome 重载 `v0.3.81` 并刷新仪表盘页面核对顶栏恢复紧凑以及「筛选网页」内「媒介」「问答状态」子分组样式与联动待用户现场确认。
+
+#### 会话补充
+
+- 2026-12-07 · `card-footer-crowding-diagnosis`：根据用户提供的仪表盘 `v0.3.81` 截图排查卡片底栏拥挤与变形原因：①`CardFlow` 默认 `minWidth = 230px` 使中间栏排成 3 窄列（卡片内宽约 210px），而底栏同一行同时容纳 `25px` 大号统计数字（`result-stats`）与 `flex: none` 的四阶段箭头+短词+完整日期（约 146px），总宽超限导致左侧多组统计被迫竖排叠放、右侧日期触边裁切；②给出三种改造方向（方案 A 底栏统计与「阶段+日期」分两行并收敛统计字号、方案 B 提高 `CardFlow` 最小列宽提升呼吸感、方案 C 精简日期/箭头占位并加防溢出兜底）供用户选择。本轮仅只读排查与方案建议，无插件功能改动，版本保持 `0.3.81`，不重建 `dist`。
+- 2026-12-07 · `blueprint-driven-doc-and-video-clean`：按用户确认落地文档/播客与视频统一的长短区分及蓝图驱动清洗架构（仅服务端改造，未改动 Chrome 扩展源码，版本保持 `0.3.81`，不重建 `dist`）：①改造 `server/app/services/doc_clean.py`：短文档（`<= 8,000` 字）走单次全量清洗（`max_tokens=8192`）；长文档自动分离头部元信息、`## 官方时间轴导览` 与主逐字稿正文，将正文编排为 `[B001]`… 编号块，Stage 1 一次性送入全文（上限 `75,000` 字）由 DeepSeek 输出统一结构蓝图 JSON（`include_timestamps` / `style_rules` / `terminology` / 连续覆盖的 `chapters` 与 `subsections`），Stage 2 按蓝图章节边界分批生成（复用公共前缀以命中提示词缓存，并按章节时间段注入对应官方时间轴切片，`max_tokens=8192`），Stage 3 后置去除连续重名标题并在用户禁止时间戳时强制清理残留时间戳；②升级 `server/app/services/video_clean.py`：Prepass 与 Summary 采样上限分别由 `16,000` / `22,000` 字提升至 `70,000` 字、`description` 截断上限由 `600` 字提升至 `12,000` 字（修复播客导入时 `HERMES_PODCAST_CLEAN_RULES` 与官方时间轴被截断的问题）、正文 `max_tokens` 提至 `8192`，并新增 `chunk_cues_by_chapters` 实现短视音频（`<= 6,500` 字且 `<= 15` 分钟无多章）单次全量整理、长内容按蓝图章节边界切分；③新增单测 `test_long_podcast_blueprint_pipeline_and_postprocess` 与 `test_video_clean_chapter_chunking_and_short_fast_path`（`server/tests/test_doc_clean_and_versions.py`），服务端 pytest **25/25 全部通过**。
+- 2026-12-07 · `deploy-blueprint-clean-services`：已将 `server/app/services/doc_clean.py` 与 `server/app/services/video_clean.py` 通过 `rsync` 同步部署至 `liserverlite:/opt/apps/localmark/app/services/` 并重启 `localmark-api.service`，实测服务状态 `active` 且公网 `https://localmark.humensmoc.com/api/health` 返回 `{"ok":true,"service":"localmark-api"}`。本轮仅服务端部署，无插件功能改动，版本保持 `0.3.81`，不重建 `dist`；线上实测重洗 `0134340a8ff7397d` 效果待用户现场确认。
+- 2026-12-08 · `card-layout-solutions-mockup`：按用户要求制作可交互 HTML 对比 Mockup（`card_layout_solutions_mockup.html`），提供列表容器宽度滑块（250px–980px）与 4 个预设宽度，支持切换「现状 (v0.3.81)」「方案 A：底栏分两行」「方案 B：调宽最小列宽 280px」「方案 C：单行精简」及「组合：A + 260px」，直观对比宽度缩放临界点下的卡片防挤压表现，待用户定稿后实施。本轮仅样式方案 Mockup，无插件功能改动，版本保持 `0.3.81`，不重建 `dist`。
+
+### 0.3.80 · 2026-12-07 · 全媒介四阶段（原始 / 文本 / MD / 清洗）C1 紧凑与展开版箭头进度条
+
+- 原因：落实全媒介内容四阶段生命周期（`1 原始 → 2 文本 → 3 Markdown → 4 清洗`），按用户通过交互式 Mockup 定稿的 **C1（纯图形微缩箭头 + 当前短词，柔和低饱和按阶段分色）** 方案落地三端卡片，避免与卡片右侧 5 点评分（`RatingDots`）视觉冲突，并在空间更宽裕的当前页面/详情/阅读器顶栏采用同视觉语言的轻量展开版箭头条。
+- 新增与改动：
+  - **四阶段推断与服务端字段（`server/app/repositories/base.py`、`server/app/repositories/sqlite_repo.py`、`server/app/services/pages.py`、`src/model.ts`、`web/src/api.ts`）**：
+    - `PageRepository` 新增 `get_cleaned_page_ids` 批量查询 `document_versions` 中的 `stage = 'cleaned'` 存档；
+    - `infer_content_stage`（服务端）与 `inferPageContentStage`（前端共享模型）统一按媒介与正文/版本特征自动推断 `contentStage`（`1 | 2 | 3 | 4`），覆盖所有存量网页、视频、播客与 Markdown 文档；`GET /api/pages` 摘要与 `GET /api/pages/{id}` 详情同步输出 `contentStage`。
+  - **共享箭头阶段组件与三端落地（`src/StageChevron.tsx`、`src/PageCard.tsx`、`src/sidepanel.tsx`、`src/ui.css`、`web/src/App.tsx`、`web/src/DocumentReader.tsx`、`web/src/styles.css`）**：
+    - 新增共享组件 `StageChevron`，支持 `compact`（C1：4 个 `11×7px` 纯图形微缩箭头 + 当前阶段短词 `原始 / 文本 / MD / 清洗`）与 `expanded`（4 格带文字轻量斜切箭头条）两种形态，采用柔和低饱和按阶段分色（灰 / 琥珀 / 天蓝 / 翡翠绿）并兼容网页端深浅主题；
+    - 扩展侧边栏列表、扩展仪表盘与网页版列表卡片均在底栏日期左侧展示 C1 紧凑箭头（零新增行高）；
+    - 扩展侧边栏「当前页面」、网页版详情头及 `DocumentReader` 顶栏展示展开版箭头条，其中 `DocumentReader` 切换历史版本时自动随所看版本的 `stage` 联动更新。
+  - **测试（`tests/content-stage.test.ts`、`server/tests/test_content_stage.py`）**：新增全媒介四阶段推断与清洗版本覆写单测。
+- 从 `0.3.79` 递增至 `0.3.80`，同步 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json`，重建 `dist` 与 `server/static/`。
+- 验证：`npm run build` 通过（`dist/manifest.json` 为 `0.3.80`）；`npm run build:web` 通过（产出 `index-BLKvKdwa.js`、`index-BSC1ebSD.css`）；Vitest **36 个文件、315 项全部通过**；服务端 pytest **23 项全部通过**。
+- 未完成与未验证：
+  - 服务端更新后的 `server/app/` 与 `server/static/` 尚未部署至线上 `liserverlite`（需确认后执行同步并重启 `localmark-api.service`）；
+  - 真实 Chrome 重载 `v0.3.80` 并刷新网页核对三端卡片 C1 样式及侧栏/阅读器展开版箭头待用户现场确认。
+
+#### 会话补充
+
+- 2026-12-07 · `doc-clean-chunking-and-context-limit-diagnosis`：只读核查线上播客文档 `0134340a8ff7397d`（《探寻《极乐迪斯科》的创作源流》）v1 原文（57,696 字符）与 v2 AI 重新清洗稿（38,718 字符）及 `server/app/services/doc_clean.py` 源码，解答“为何整体逻辑不统一、是否因 DeepSeek 上下文塞不下全文”：①定位根因并非 DeepSeek-V3 输入上下文（128K tokens，全文仅约 3.5 万–4.5 万 tokens）塞不下，而是单次最大输出上限（8K tokens，约 1 万–1.3 万字，代码里仅设 `max_tokens=4096`）无法一次输出约 4 万字完整清洗稿，叠加当前 `doc_clean.py` 仅采用 `max_chars=4200` 机械切片（该文档被切成 16 块：chunk 01–04 为官方时间轴、chunk 05–16 为逐字稿）且无全局预通读/目录蓝图，导致时间轴与逐字稿完全割裂、各块标题层级漂移（`##`/`###`/`####` 混用及重复标题）以及 chunk 10 违反指令残留时间戳；②给出「全文一次性输入生成全局章节与时间轴映射蓝图（JSON）+ 按章节边界分批生成正文（复用前缀缓存）+ 后置一致性校验」的改造方向（待用户确认是否实施）。本轮仅只读排查与问答，无插件功能改动，版本保持 `0.3.80`，不重建 `dist`。
+- 2026-12-07 · `video-clean-blueprint-assessment`：核查 `server/app/services/video_clean.py` 评估视频整理是否需要「先输出蓝图再分批生成」架构：①确认视频整理原本已具备三阶段蓝图流程（Stage 1 全局 Prepass 输出术语/说话人/语体/章节 JSON -> Stage 2 带蓝图分块整理 -> Stage 3 全篇摘要）；②指出中短视频（20–30 分钟以内）远未触及 128K 上下文上限（15 分钟以内甚至单次输出即可完成），但 45 分钟–2 小时以上长视频（如 GDC/深度访谈）同样会触及 8K 单次输出上限且受限于现有保守参数（Prepass 超过 `16,000` 字即抽样跳读、正文按 `240` 秒机械切而非按蓝图章节切、Summary 超过 `22,000` 字抽样、`max_tokens=4096`），建议后续将 `doc_clean.py` 与 `video_clean.py` 统一升级为「大窗口全文蓝图 + 按章切分 + `max_tokens=8192`」。本轮仅只读评估与问答，无插件功能改动，版本保持 `0.3.80`，不重建 `dist`。
+
+### 0.3.79 · 2026-12-07 · 服务端统一默认 DeepSeek Key，前端免配 Key 直连整理
+
+- 原因：此前视频整理强依赖 Chrome 扩展本地填写 DeepSeek API Key，网页端播客整理则依赖服务端环境变量，导致跨端配置割裂且线上播客跳过 AI 整理。按用户要求统一由服务器配置默认 DeepSeek Key，前端默认不再要求用户填写 Key。
+- 新增与改动：
+  - **服务端默认 Key 兜底（`server/app/routes/asr.py`）**：
+    - `POST /api/asr/clean-jobs` 的 `deepseekApiKey` / `deepseekModel` / `deepseekBaseUrl` 改为可选，留空时自动回退至服务端环境变量 `LOCALMARK_DEEPSEEK_API_KEY`（及默认模型/地址），与播客整理链路保持一致。
+  - **扩展前端免填 Key（`src/background.ts`、`src/VideoAiSettings.tsx`）**：
+    - `video-clean-start` 移除本机未填 DeepSeek API Key 时的前端拦截，仅在用户主动填写覆盖值时随请求附带；
+    - 扩展设置页明确标注 DeepSeek API Key 为可选项（留空默认使用服务端配置）。
+  - **线上服务器配置与部署（`liserverlite`）**：
+    - 通过 `/etc/systemd/system/localmark-api.service.d/deepseek.conf`（`600` 权限）配置 `LOCALMARK_DEEPSEEK_API_KEY`，同步 `server/app/routes/asr.py` 并重启 `localmark-api.service`。
+- 从 `0.3.78` 递增至 `0.3.79`，同步 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json` 并重建 `dist`。
+- 验证：`npm run build` 通过（`dist/manifest.json` 为 `0.3.79`）；Vitest **35 个文件、310 项全部通过**；服务端 pytest **20 项全部通过**；线上 `localmark-api.service` `active`，`/api/health` 正常，`/api/v1/podcasts/config` 返回 `{"hasDeepseekKey":true,"asrProvider":"local"}`。
+- 未验证：真实 Chrome 重载 `v0.3.79` 后留空本地 DeepSeek Key 发起视频整理及网页端新导入播客自动走 AI 整理待用户现场确认。
+
+#### 会话补充
+
+- 2026-12-07 · `deploy-v0378-web-with-version-badge-and-lifecycle-design`：响应用户截图反馈（网页版仍为旧版样式、希望网页版也显示版本号、以及梳理全媒介统一生命周期进度状态）：①在 `scripts/build-web.mjs` 注入 `__LOCALMARK_VERSION__`，在 `web/src/App.tsx` 主页状态栏与右下角悬浮球菜单底端显示 `Web v0.3.79`；②将最新 `server/app/` 与 `server/static/`（`index-BkXw2Vrl.js`、`index-C-boJHXf.css`）经 rsync 部署至 `liserverlite:/opt/apps/localmark/` 并重启 `localmark-api.service`，实测公网 `/api/health` 返回 `{"ok":true,"service":"localmark-api"}` 且首页已返回最新静态资源哈希；③就用户提出的「原始来源（网页/文档/音频/视频）-> 统一 Markdown 文档层 -> 可选 AI 重整稿 -> 标注与问答审阅」统一阶段进度条构想给出精炼架构回应与待确认方向。本轮未改动扩展源码，版本保持 `0.3.79`，不重建 `dist`；网页端强刷确认新样式与版本号待用户现场核验。
+- 2026-12-07 · `four-stage-content-lifecycle-placement-design`：与用户定名全媒介四阶段状态为「①原始 → ②文本 → ③Markdown → ④清洗」，并明确三个核心展示位置（三端通用卡片、扩展侧边栏「当前页面」、网页版详情与 Markdown 阅读器顶栏），给出具体 UI 呈现、存量内容自动推断规则与两项小细节供用户确认。本轮仅方案设计讨论，无插件功能改动，版本保持 `0.3.79`，不重建 `dist`。
+- 2026-12-07 · `podcast-step-badge-misleading-and-doc-reclean-design`：核对用户截图中的两篇机核播客任务（《探寻〈极乐迪斯科〉的创作源流》《原型 Vol.0｜原型是什么？》），结合 `server/app/services/podcast.py` 与 `web/src/App.tsx` 确认两篇仍为未精校原始逐字稿（`cleanUsed: false`，阶段文案为“语音转写与入库完成（未精校逐字稿）”）；指出 `3. AI 分段整理` 亮绿系前端步骤条仅按 `job.status === "done"` 无条件标绿的展示缺陷，且服务端新配置的 `LOCALMARK_DEEPSEEK_API_KEY` 仅对后续任务生效、不会自动回补旧文档。随后按用户确认的方案完成服务端与网页端全链路落地：①数据库（`server/app/db.py`）新增 `document_versions`（全阶段步骤存档链，含 `parent_version_id`、`stage`、`step_label`、`instruction`、`annotations_snapshot_json`）与 `doc_clean_jobs`（持久化异步清洗任务）；②新增 `server/app/services/doc_clean.py`（并接入 `docs_v1.py`、`podcast.py`、`routes/docs_v1.py`），实现存量文档自动补建 v1 底稿、播客入库留存原始逐字稿+AI 整理双步骤、所有 Markdown 文档异步分块 AI 清洗/重新清洗（支持自定义修改指令）、以及「有原文标注时自动继承定位 + 改后数量/长度/正文存在性校验 + 未通过自动重试（无标注则跳过）」；③前端（`web/src/DocumentReader.tsx`、`web/src/api.ts`、`web/src/styles.css`、`web/src/App.tsx`）新增阅读页顶栏版本前后切换器与步骤存档下拉（支持历史预览与设为当前版）、「AI 清洗 / 重新清洗」按钮与简洁指令弹窗、顶部非阻塞异步进度条，并修复播客导入页未执行 AI 整理时第 3 步误标绿的缺陷（改为虚线灰标“未执行”）。验证：新增 `server/tests/test_doc_clean_and_versions.py`，pytest **22/22 全部通过**；Vitest **35 个文件、310 项全部通过**；`npm run build:web` 产出 `index-InA2lfBK.js`、`index--dyMWxI6.css`；已 rsync 部署至 `liserverlite:/opt/apps/localmark/` 并重启 `localmark-api.service`（`active`）。本轮未改动 Chrome 扩展源码，版本保持 `0.3.79`，不重建 `dist`；线上强刷网页端实测阅读页版本切换、AI 清洗与播客步骤条待用户现场确认。
+- 2026-12-07 · `four-stage-card-style-mockup`：针对用户指出四阶段圆点样式与卡片右侧 5 点评分（`RatingDots`）视觉重叠的问题，参照 `src/PageCard.tsx` 与 `web/src/styles.css` 真实卡片结构制作交互式 HTML 样式选型 Mockup（6 套非圆点方案：四段微缩横条、阶梯信号柱、箭头流程分段条、左侧纵向分段边轨、纯文字链路面包屑、单胶囊分数徽章，支持四阶段混合/统一切换、分阶段配色切换及点击循环切换阶段），待用户选定最终视觉方案后再进入实现。本轮仅样式方案 Mockup，无插件功能改动，版本保持 `0.3.79`，不重建 `dist`。
+- 2026-12-07 · `four-stage-chevron-compact-mockup`：用户确认偏好方案 C（箭头流程分段条），但希望缩小尺寸并移至更次要的小位置以降低卡片占地。保留原 6 方案 Mockup 不变，新增 `four_stage_chevron_compact_mockup.html` 提供 6 套方案 C 缩小紧凑变体（C1 底栏纯图形微缩箭头+当前词、C2 底栏仅当前步展开折叠箭头、C3 底栏单字紧凑箭头链、C4 标题右上角纯图形微缩箭头、C5 评分圆点下方极细箭头、C6 标题右上角折叠箭头）及「柔和低饱和 / 标准」切换，待用户定稿后实施。本轮仅样式方案 Mockup，无插件功能改动，版本保持 `0.3.79`，不重建 `dist`。
+- 2026-12-07 · `four-stage-style-c1-confirmed`：用户正式选定 **C1（底栏日期左侧的 4 个纯图形微缩箭头 + 当前阶段短词）** 作为卡片四阶段展示样式；待确认配色模式（默认柔和低饱和 + 按阶段分色）及详情/阅读器顶栏是否复用展开版箭头条后即可开工实现。本轮仅方案定稿确认，无插件功能改动，版本保持 `0.3.79`，不重建 `dist`。
+
+### 0.3.78 · 2026-12-07 · 禁用划词弹窗开关、三端统一划词浮窗与网页/视频 AI 追问闭环、卡片统一问答指标及手动上传 Markdown 文档
+
+- 原因：落实 `doc/划词弹窗统一、网页与视频AI追问闭环及媒介体验设计方案.md`（并按用户批注定稿：本期暂不做网页 DeepSeek AI 整理、卡片 AI 指标统一为单一 `N 问答` / `done/total 问答`），解决网页划词双弹窗问题，并在普通网页与视频文字稿上打通与 Markdown 文档对齐的「提交待处理 -> AI 回复 -> 高亮状态提示 -> 审阅验收」完整闭环。
+- 新增与改动：
+  - **禁用划词弹窗规则与防双弹窗（`src/selection-popover-rules.ts`、`src/content.tsx`、`src/sidepanel.tsx`、`src/sidepanel.css`）**：
+    - 新增 `localmark.selectionPopoverDisabled` 本地规则，默认预置 LocalMark 网页版域名（如 `localmark.humensmoc.com` 及自定义云端域名），侧边栏「当前页面」提供「本页禁用划词 / 本域名禁用划词」即时切换开关，不搞隐形特例；
+    - `content.tsx` 监听 `chrome.storage.onChanged` 即时生效并收起未保存划词草稿，补充 `!chrome.runtime?.id` 保护防止扩展重载瞬间旧脚本残留弹窗；视频字幕面板保持独立不受影响。
+  - **后端线程幂等与统计（`server/app/repositories/sqlite_repo.py`、`server/app/repositories/base.py`、`server/app/services/threads_v1.py`、`server/app/services/pages.py`、`server/app/routes/threads_v1.py`）**：
+    - `POST /api/v1/threads` 在携带 `annotationId` 时按 `(user_id, page_id, annotation_id)` 幂等复用/升级已有线程；
+    - 新增 `GET /api/v1/threads/stats` 返回每页 `{ open, pendingReview, resolved, totalReplies }`，`/api/pages` 同步补充 `totalThreadReplyCount`；`_infer_source_type` 对齐 B 站/YouTube/GDC 与小宇宙/机核/Apple Podcasts 默认来源归类。
+  - **三端统一划词浮窗、二维高亮样式与扩展 AI 审阅闭环（`src/cloud-store.ts`、`src/background.ts`、`src/anchors.ts`、`public/highlights.css`、`src/content.tsx`、`src/VideoTranscript.tsx`、`src/video-transcript.css`、`src/ui.css`、`src/sidepanel.tsx`、`src/PageCard.tsx`、`src/TagBrowser.tsx`、`src/dashboard.tsx`、`src/model.ts`）**：
+    - 普通网页（`content.tsx`）、视频字幕/整理文字版（`VideoTranscript.tsx`）与网页阅读器（`DocumentReader.tsx`）三端划词浮窗统一为底部并排「保存」（`Enter`）与「待处理」（`Cmd/Ctrl+Enter`）双按钮；
+    - 后台 `cloud-thread-ask` 提交待处理时自动补齐未上传的视频整理稿或网页正文快照并同步至云端再建线程，广播 `threads-changed`；
+    - 实现二维高亮样式首版（保留用户高亮底色，`open` 加虚线下划线，`pending_review` 加实线下划线 + 翡翠绿提示圆点，`resolved` 恢复干净高亮）；
+    - 侧边栏「当前页面」支持直接展开看 AI 回复、把旧标注点「待处理」、继续追问、点「确认验收」及查看网页端新建线程；侧边栏与仪表盘补齐媒介筛选、问答状态筛选、统一来源标签（含「网页」）与单一 `N 问答` / `done/total 问答` 卡片指标。
+  - **网页版阅读器切换、媒介联动入口与手动上传 Markdown 文档页（`web/src/api.ts`、`web/src/ArticleMarkdown.tsx`、`web/src/DocumentReader.tsx`、`web/src/App.tsx`、`web/src/styles.css`）**：
+    - `DocumentReader` 合并展示未建线程的本地 `annotations`/`videoMarks`（一键「待处理」升级）并支持点击正文高亮联动展开右侧线程；
+    - 普通网页保存全文后在网页版直接进入 `DocumentReader` 三栏全屏阅读与追问，侧边栏支持切换普通网页默认打开方式（「原网页 / 阅读器」）及「阅读器查看」按钮；未保存全文的网页卡片详情页同样支持「待处理 / 看回复 / 追问 / 验收」；
+    - 网页版顶部媒介标签页联动显示导入/上传按钮（仅「播客」页显示 `+ 导入播客`，仅「文档 / AI 稿 / 手写稿」页显示 `+ 上传文档`），新增独立「上传 Markdown 文档」页面支持多文件拖拽/选择或粘贴 `.md` 入库并一键进入全屏阅读。
+  - **测试（`tests/selection-popover-and-qa-stats.test.ts`、`server/tests/test_docs_and_threads.py`）**：新增禁用规则、默认来源标签、阅读器打开模式、`done/total 问答` 指标、线程按 `annotationId` 幂等复用与 `/api/v1/threads/stats` 单测。
+- 从 `0.3.77` 递增至 `0.3.78`，同步 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json`，重建 `dist` 与 `server/static/`。
+- 验证：`npm run build` 通过（`dist/manifest.json` 为 `0.3.78`）；`npm run build:web` 通过（产出 `index-B2zDlJT0.js`、`index-C-boJHXf.css`）；Vitest **35 个文件、310 项全部通过**；服务端 pytest **20 项全部通过**。
+- 未完成与未验证：
+  - 服务端新版 `server/app/` 与 `server/static/` 尚未同步部署至线上 `liserverlite`（需确认后执行 rsync 部署并重启 `localmark-api.service`）；
+  - 真实 Chrome 重载 `v0.3.78` 并刷新网页核对禁用划词开关、统一浮窗、「待处理」高亮状态及侧栏/网页版审阅闭环待用户现场确认。
 
 ### 0.3.77 · 2026-12-07 · 多来源 Markdown 统一存储、全屏精读页（含目录与 AI 追问线程）及小宇宙播客转写接入
 
@@ -51,6 +237,12 @@
 - 2026-12-07 · `sync-markdown-reader-styles-and-fix-thread-scroll`：按用户实测截图反馈将网页端全屏阅读器正文/目录样式及样式设置同步为与 `markdown-reader` 一致，并修复右侧标注栏滚动与 AI 回复视觉：①新增 `web/src/readerSettings.ts`，完整同步 `markdown-reader` 的 21 项排版参数（`16px` 正文、`1.5` 行高、`700px` 栏宽、H1–H6 字号与段前段后间距、段落/列表间距）及 5 项阅读开关（字号缩放、显示目录编号、显示正文编号、标题逐级缩小、彩虹标题颜色），在 `web/src/DocumentReader.tsx` 顶栏新增「阅读设置」弹层与「自定义阅读样式…」实时预览弹窗并持久化至 `localStorage`；②改造 `web/src/ArticleMarkdown.tsx` 与 `web/src/styles.css`，正文与目录同步 `markdown-reader` 的 DOM 结构与 CSS 实现（`H1–H6` 自动层级编号与去重、无底边线标题、`.list-line` 列表与任务框、`.markdown-blockquote`、`#519aba` 蓝色无方括号 `.cite-ref` 引用角标 + `.source-line` +「返回正文」回跳脉冲、`.table-wrap`/`.markdown-table`、跳过独立 HTML 注释行）；③修复右侧标注栏长回复无法滚动的 Flexbox 缺陷（`.lm-reader-threads`/`.lm-reader-toc` 改为 `overflow: hidden`、滚动列表补 `min-height: 0`、`.lm-thread-card` 补 `flex-shrink: 0` 避免被压缩裁切）；④去掉 AI 回复块（`.lm-reply-item`）的外框、底色与左侧竖道，并以 `compact` 紧凑字号渲染侧栏回复。验证：`npm run build:web` 产出 `index-uSezQLbu.js` 与 `index-DALDDdo4.css`；`tests/multi-source-reader.test.ts` **4/4 通过**；已 rsync 同步至 `liserverlite:/opt/apps/localmark/static/`，实测线上 `/doc/8eda14329680ab38` 已返回最新资源哈希。本轮未改动扩展源码，版本保持 `0.3.77`，不重建 `dist`；线上浏览器强刷实测效果待用户现场确认。
 - 2026-12-07 · `git-dirty-status-and-commit-split-qa`：只读核查本地工作区 69 项未提交改动来源、服务器同步机制与推荐拆提交方案：①确认上次推送至 `origin/master` 为 `623bb0d`（`v0.3.75`，2026-12-05），之后 `v0.3.76`、`v0.3.77` 及 7 轮 Web/服务端迭代均仅在本地完成未提交，且受 Git 跟踪的 `dist/` 与 `server/static/` 构建产物哈希变更进一步放大了变动列表；②说明服务器 `liserverlite` 是通过本机 SSH + `rsync` 直接同步 `server/app/` 与 `server/static/` 并重启 `localmark-api.service`，而非在服务器上执行 `git pull`；③梳理全部本地改动并给出按主题拆分为 6 个独立提交的方案（视频划词修复、服务端存储/线程/播客后端、Web 全屏阅读与静态产物、Markdown 同步 CLI、扩展多来源适配与 v0.3.77 发布、需求与演进文档）。本轮仅只读排查与问答，无插件功能改动，版本保持 `0.3.77`，不重建 `dist`。
 - 2026-12-07 · `split-commits-and-push-master`：按 6 组主题将本地全部未提交改动分批提交并推送至 `origin/master`（依次为 `599da6c` 视频字幕划词与跨段高亮修复、`dffda47` 服务端多来源文档/Token/AI 追问与播客转写后端、`5ee5b30` Web 全屏阅读器/追问侧栏/播客队列与阅读样式设置及静态产物、`f31fa09` 本地 Markdown 增量同步 CLI 与单测、`9afa262` 扩展多来源路由适配与 `v0.3.77` 构建产物，以及本轮需求文档与 `Progression.md` 归档提交）。本轮仅 Git 提交与推送，无插件功能改动，版本保持 `0.3.77`，不重建 `dist`。
+- 2026-12-07 · `dual-popover-and-ai-loop-assessment`：只读定位两项改进的源码并形成排查结论与方案（待用户确认后推进实现）：①排查「网页划词弹出两个标注弹窗」定位到两条根因——在 LocalMark 网页全屏阅读器（`web/src/DocumentReader.tsx` `onMouseUp`）划词时，注入全站点的扩展内容脚本（`src/content.tsx` `up`）未排除 Web 阅读器容器导致同时弹出 `.lm-selection-composer` 与 `.floating.editor`；此外扩展热更新/重载后经 `src/toolbar.ts` 重新注入 `content.js` 时，跨隔离世界旧脚本在 500ms 轮询清理前 `up` 缺少 `chrome.runtime?.id` 保护；同步设计侧边栏按网页（`canonicalUrl`）/域名（`hostname`）禁用划词弹窗的开关方案；②评估视频文字稿（`video_transcript`）与普通网页（`web`）打通「AI 回复 + 审阅」闭环的 4 处断点（扩展划词/字幕浮窗缺「交给 AI」与线程交互、未云端同步或无全文快照时创建线程 `404`/缺上下文、Web 端 `App.tsx` 未对 `web` 页面开放 `DocumentReader`/AI 追问栏且 `DocumentReader` 未合并展示已有 `annotations`/`videoMarks`、扩展侧边栏与网页浮窗未同步展示线程回复与验收状态）并给出分步改造方案。本轮仅只读排查与方案设计，无插件功能改动，版本保持 `0.3.77`，不重建 `dist`。
+- 2026-12-07 · `plain-language-proposal-restatement`：按用户反馈，将上一轮的两项排查结论、修改方案与待确认项改写为更直观易懂的白话表述，待用户确认后进入实现。本轮无新增项目改动，无插件功能改动，版本保持 `0.3.77`，不重建 `dist`。
+- 2026-12-07 · `requirements-alignment-unified-composer-and-md-upload`：与用户对齐两项改进的最终产品细节（待确认高亮视觉样式与分步节奏后开始编码）：①LocalMark 网页版不作为隐形特例，而是默认预置进“按网页/域名禁用划词弹窗”列表，侧边栏可见可控；视频字幕面板不受网页禁用开关影响；②普通网页、视频字幕/整理稿与 Web 阅读器统一划词弹窗样式，在「保存」按钮旁并排提供「待处理/交给 AI」按钮；③待 AI 处理的标注纳入正文高亮并以状态样式区分（待确认具体视觉）；④普通网页保存全文后在 Web 端使用通用 Markdown 阅读器展示，侧边栏增加“普通网页打开方式（原网页 / 阅读器）”切换；所有来源补齐默认来源标签（视频/播客/网页/文档）；⑤在 LocalMark 网页版新增独立的「上传 Markdown 文档」页面支持手动上传 `.md` 入库。本轮仅需求对齐，无插件功能改动，版本保持 `0.3.77`，不重建 `dist`。
+- 2026-12-07 · `write-unified-popover-and-ai-loop-design-doc`：按用户补充意见完成完整设计方案文档 `doc/划词弹窗统一、网页与视频AI追问闭环及媒介体验设计方案.md`（待评审确认后开工）：补充明确当前普通网页提取基于开源 `Defuddle`、规划「快提 + 可选 DeepSeek AI 整理 + 侧边栏切换原网页/阅读器」两级策略；设计侧边栏/仪表盘/网页版三端统一的卡片 AI 指标体系（`待答 / 待验 / 问答与追问轮次`）；规划二维高亮样式空间首版试行方案；梳理网页版顶部媒介标签页联动显示「+ 导入播客 / + 上传文档」、独立手动上传 `.md` 页面及三端统一默认来源标签与媒介筛选，并拆分为 3 个可执行阶段。本轮仅新增设计文档，无插件功能改动，版本保持 `0.3.77`，不重建 `dist`。
+- 2026-12-07 · `podcast-ai-clean-status-and-retrofit-qa`：只读核查线上 `localmark.humensmoc.com` 两篇机核播客文档（《探寻《极乐迪斯科》的创作源流》`0134340a8ff7397d` 与《原型 Vol.0｜原型是什么？》`180cb88dcab23d84`）及服务端播客整理链路：①核实线上 `/api/v1/podcasts/config` 返回 `hasDeepseekKey: false`、`/api/v1/podcasts/jobs` 两条记录均 `cleanUsed: false`，正文头部均为 `local（未精校原始逐字稿）`，确认两篇尚未经 AI 整理；②定位 `server/app/services/podcast.py` 已内置转写后调用 `VideoCleanService`（DeepSeek 预通读 + 分块整理 + 摘要）并注入 `HERMES_PODCAST_CLEAN_RULES` 与官方时间轴的 `cleaning` 阶段，仅因服务器未配置环境变量 `LOCALMARK_DEEPSEEK_API_KEY`（且提交时未填临时 Key）而自动跳过并兜底写入原始逐字稿；③指出当前短板（未留存原始 ASR `cues` 导致补整理需重跑 ASR、阅读器缺一键补整理入口、以及 `VideoCleanService` 视频系统提示词与播客成稿规则存在轻度格式冲突），并给出先配环境变量生效、再补「不重跑 ASR 的存量播客一键 AI 整理」与专用播客 Prompt 模式的分步方案（待用户确认后实施）。本轮仅只读排查与方案讨论，无插件功能改动，版本保持 `0.3.77`，不重建 `dist`。
+- 2026-12-07 · `podcast-key-diff-and-clean-format-alignment`：解答「为何视频可整理而播客未整理」（视频整理从 Chrome 扩展发起，读取扩展本机 `VideoAiSettings` 保存的 DeepSeek Key 随请求透传；网页端播客导入无法读取扩展本地存储且服务端尚未配置 `LOCALMARK_DEEPSEEK_API_KEY`），并记录用户确认的两项播客整理产品要求（待开工实现）：①明确标注文档为「未精校逐字稿」还是「AI 整理成稿」；②播客整理成稿后仅在章节标题保留时间戳，正文段落不再保留 `[MM:SS]` 时间戳。本轮仅问答与需求对齐，无插件功能改动，版本保持 `0.3.77`，不重建 `dist`。
 
 ### 0.3.76 · 2026-12-06 · 修复全屏视频字幕划词不弹标注窗与整理文字版跨自然段无法高亮
 
