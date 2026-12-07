@@ -27,12 +27,14 @@ export type PageSummary = {
   annotationCount?: number;
   videoMarkCount?: number;
   noteCount?: number;
+  webNoteCount?: number;
   hasArticle?: boolean;
   contentStage?: ContentStage;
   openThreadCount?: number;
   pendingReviewThreadCount?: number;
   resolvedThreadCount?: number;
   totalThreadReplyCount?: number;
+  webHighlightCount?: number;
   revision: number;
   syncSeq: number;
   createdAt: number;

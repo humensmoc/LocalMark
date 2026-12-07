@@ -293,6 +293,10 @@ export type PageThreadStats = {
   pendingReview: number;
   resolved: number;
   totalReplies?: number;
+  /** Highlights created from the web reader; they live as threads, not page annotations. */
+  webHighlights?: number;
+  /** Web reader threads that carry a written note. */
+  webNotes?: number;
 };
 
 export function formatThreadStatsBadge(stats?: PageThreadStats | null): {

@@ -364,7 +364,14 @@ def test_thread_idempotent_by_annotation_id_and_stats_endpoint(authed_client):
     stats_resp = authed_client.get("/api/v1/threads/stats")
     assert stats_resp.status_code == 200
     page_stats = stats_resp.json()["stats"][page_id]
-    assert page_stats == {"open": 0, "pendingReview": 1, "resolved": 1, "totalReplies": 1}
+    assert page_stats == {
+        "open": 0,
+        "pendingReview": 1,
+        "resolved": 1,
+        "totalReplies": 1,
+        "webHighlights": 0,
+        "webNotes": 0,
+    }
 
     pages_resp = authed_client.get("/api/pages")
     assert pages_resp.status_code == 200
@@ -372,6 +379,48 @@ def test_thread_idempotent_by_annotation_id_and_stats_endpoint(authed_client):
     assert found["pendingReviewThreadCount"] == 1
     assert found["resolvedThreadCount"] == 1
     assert found["totalThreadReplyCount"] == 1
+    assert found["webHighlightCount"] == 0
+
+    # A web-created highlight has no page annotation; cards count it as a highlight.
+    t3 = authed_client.post(
+        "/api/v1/threads",
+        json={
+            "pageId": page_id,
+            "quoteText": "测试正文内容",
+            "question": "",
+            "needAi": False,
+        },
+    )
+    assert t3.status_code == 201
+    stats_resp = authed_client.get("/api/v1/threads/stats")
+    page_stats = stats_resp.json()["stats"][page_id]
+    assert page_stats["webHighlights"] == 1
+    assert page_stats["open"] == 0
+    pages_resp = authed_client.get("/api/pages")
+    found = next(p for p in pages_resp.json()["pages"] if p["pageId"] == page_id)
+    assert found["webHighlightCount"] == 1
+    assert found["annotationCount"] == 0
+    assert found["webNoteCount"] == 0
+
+    # A web thread with a written note also counts as a 批注.
+    t4 = authed_client.post(
+        "/api/v1/threads",
+        json={
+            "pageId": page_id,
+            "quoteText": "测试正文内容",
+            "question": "这是网页端写的想法",
+            "needAi": False,
+        },
+    )
+    assert t4.status_code == 201
+    stats_resp = authed_client.get("/api/v1/threads/stats")
+    page_stats = stats_resp.json()["stats"][page_id]
+    assert page_stats["webHighlights"] == 2
+    assert page_stats["webNotes"] == 1
+    pages_resp = authed_client.get("/api/pages")
+    found = next(p for p in pages_resp.json()["pages"] if p["pageId"] == page_id)
+    assert found["webHighlightCount"] == 2
+    assert found["webNoteCount"] == 1
 
 
 class _FakeDocCleanService:

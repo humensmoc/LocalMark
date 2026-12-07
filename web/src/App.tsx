@@ -2447,9 +2447,9 @@ export function App() {
         {listError && <p className="error">{listError}</p>}
         <div className="page-list">
           {pages.map((p) => {
-            const annCount = p.annotationCount ?? 0;
+            const annCount = (p.annotationCount ?? 0) + (p.webHighlightCount ?? 0);
             const vidCount = p.videoMarkCount ?? 0;
-            const noteCount = p.noteCount ?? 0;
+            const noteCount = (p.noteCount ?? 0) + (p.webNoteCount ?? 0);
             const qaBadge = formatThreadStatsBadge({
               open: p.openThreadCount ?? 0,
               pendingReview: p.pendingReviewThreadCount ?? 0,

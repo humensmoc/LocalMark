@@ -1260,7 +1260,9 @@ class SqlitePageRepository:
         with _transaction(self.db_path) as conn:
             rows = conn.execute(
                 f"""
-                SELECT t.page_id, t.status, COUNT(DISTINCT t.id) AS cnt, COUNT(r.id) AS reply_cnt
+                SELECT t.page_id, t.status, COUNT(DISTINCT t.id) AS cnt, COUNT(r.id) AS reply_cnt,
+                       COUNT(DISTINCT CASE WHEN t.annotation_id = '' THEN t.id END) AS web_cnt,
+                       COUNT(DISTINCT CASE WHEN t.annotation_id = '' AND TRIM(t.question) <> '' THEN t.id END) AS web_note_cnt
                 FROM annotation_threads t
                 LEFT JOIN annotation_replies r ON r.thread_id = t.id
                 WHERE t.user_id = ? AND t.page_id IN ({placeholders})
@@ -1275,6 +1277,8 @@ class SqlitePageRepository:
             bucket = result.setdefault(pid, {})
             bucket[st] = int(r["cnt"])
             bucket["total_replies"] = bucket.get("total_replies", 0) + int(r["reply_cnt"] or 0)
+            bucket["web_highlights"] = bucket.get("web_highlights", 0) + int(r["web_cnt"] or 0)
+            bucket["web_notes"] = bucket.get("web_notes", 0) + int(r["web_note_cnt"] or 0)
         return result
 
     def get_cleaned_page_ids(
@@ -1858,10 +1862,12 @@ class SqliteThreadRepository:
         with _transaction(self.db_path) as conn:
             rows = conn.execute(
                 """
-                SELECT t.page_id, t.status, COUNT(DISTINCT t.id) AS cnt, COUNT(r.id) AS reply_cnt
+                SELECT t.page_id, t.status, COUNT(DISTINCT t.id) AS cnt, COUNT(r.id) AS reply_cnt,
+                       COUNT(DISTINCT CASE WHEN t.annotation_id = '' THEN t.id END) AS web_cnt,
+                       COUNT(DISTINCT CASE WHEN t.annotation_id = '' AND TRIM(t.question) <> '' THEN t.id END) AS web_note_cnt
                 FROM annotation_threads t
                 LEFT JOIN annotation_replies r ON r.thread_id = t.id
-                WHERE t.user_id = ? AND t.status IN ('open', 'pending_review', 'resolved')
+                WHERE t.user_id = ?
                 GROUP BY t.page_id, t.status
                 """,
                 (user_id,),
@@ -1871,7 +1877,15 @@ class SqliteThreadRepository:
             pid = str(r["page_id"])
             st = str(r["status"])
             bucket = result.setdefault(
-                pid, {"open": 0, "pendingReview": 0, "resolved": 0, "totalReplies": 0}
+                pid,
+                {
+                    "open": 0,
+                    "pendingReview": 0,
+                    "resolved": 0,
+                    "totalReplies": 0,
+                    "webHighlights": 0,
+                    "webNotes": 0,
+                },
             )
             if st == "open":
                 bucket["open"] = int(r["cnt"])
@@ -1880,4 +1894,6 @@ class SqliteThreadRepository:
             elif st == "resolved":
                 bucket["resolved"] = int(r["cnt"])
             bucket["totalReplies"] += int(r["reply_cnt"] or 0)
+            bucket["webHighlights"] += int(r["web_cnt"] or 0)
+            bucket["webNotes"] += int(r["web_note_cnt"] or 0)
         return result
