@@ -1,8 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { colorInfo, type Color } from "../../src/model";
+import { colorInfo, inferPageContentStage, type Color, type ContentStage } from "../../src/model";
+import { StageChevron } from "../../src/StageChevron";
 import {
   webApi,
   type AnnotationThread,
+  type DocCleanJob,
+  type DocVersionDetail,
+  type DocVersionSummary,
   type PageDetailResponse,
   type ThreadStatus,
 } from "./api";
@@ -11,6 +15,7 @@ import {
   extractMarkdownOutline,
   formatOutlineNumber,
 } from "./ArticleMarkdown";
+import { resolveAnnotationEditTarget } from "./annotationEdit";
 import {
   buildReaderStyleVars,
   FONT_SCALE_MAX,
@@ -32,6 +37,7 @@ type Props = {
   onBack: () => void;
   onImageClick?: (src: string) => void;
   onThreadsChanged?: () => void;
+  onDocUpdated?: () => void;
 };
 
 type SelectionDraft = {
@@ -43,6 +49,34 @@ type SelectionDraft = {
   top: number;
   left: number;
 };
+
+type EditDraft = {
+  targetId: string;
+  threadId: string | null;
+  annotationId: string;
+  quoteText: string;
+  headingContext: string;
+  color: Color;
+  question: string;
+  top: number;
+  left: number;
+};
+
+const EDIT_PANEL_WIDTH = 320;
+
+function panelPosition(el?: HTMLElement): { top: number; left: number } {
+  const rect = el?.getBoundingClientRect();
+  if (!rect) {
+    return {
+      top: Math.max(64, Math.round(window.innerHeight / 2 - 120)),
+      left: Math.max(12, Math.round(window.innerWidth / 2 - EDIT_PANEL_WIDTH / 2)),
+    };
+  }
+  return {
+    top: Math.min(window.innerHeight - 240, Math.max(64, rect.bottom + 8)),
+    left: Math.max(12, Math.min(rect.left, window.innerWidth - EDIT_PANEL_WIDTH - 12)),
+  };
+}
 
 const PALETTE: Color[] = ["yellow", "green", "blue", "pink", "purple"];
 
@@ -100,12 +134,46 @@ function findHeadingContextForNode(container: HTMLElement, node: Node | null): s
   return last;
 }
 
-export function DocumentReader({ detail, onBack, onImageClick, onThreadsChanged }: Props) {
-  const markdown = useMemo(() => {
+export function DocumentReader({
+  detail,
+  onBack,
+  onImageClick,
+  onThreadsChanged,
+  onDocUpdated,
+}: Props) {
+  const baseMarkdown = useMemo(() => {
     if (detail.markdownBody && detail.markdownBody.trim()) return detail.markdownBody;
     if (detail.data?.article?.markdown) return detail.data.article.markdown;
     return "";
   }, [detail]);
+
+  // Document version history & switcher
+  const [versions, setVersions] = useState<DocVersionSummary[]>([]);
+  const [currentVersionId, setCurrentVersionId] = useState<string>("");
+  const [viewingVersionId, setViewingVersionId] = useState<string>("");
+  const [viewingVersionDetail, setViewingVersionDetail] = useState<DocVersionDetail | null>(null);
+  const [versionMenuOpen, setVersionMenuOpen] = useState(false);
+  const [versionBusy, setVersionBusy] = useState(false);
+  const versionWrapRef = useRef<HTMLDivElement | null>(null);
+
+  // Universal AI Clean / Re-clean modal & async job
+  const [cleanModalOpen, setCleanModalOpen] = useState(false);
+  const [cleanInstruction, setCleanInstruction] = useState("");
+  const [cleanSubmitting, setCleanSubmitting] = useState(false);
+  const [cleanError, setCleanError] = useState("");
+  const [activeCleanJob, setActiveCleanJob] = useState<DocCleanJob | null>(null);
+  const [cleanNotice, setCleanNotice] = useState("");
+
+  const isPreviewingHistory = Boolean(
+    viewingVersionId && currentVersionId && viewingVersionId !== currentVersionId && viewingVersionDetail,
+  );
+
+  const markdown = useMemo(() => {
+    if (isPreviewingHistory && viewingVersionDetail) {
+      return viewingVersionDetail.markdownBody;
+    }
+    return baseMarkdown;
+  }, [isPreviewingHistory, viewingVersionDetail, baseMarkdown]);
 
   const toc = useMemo(() => extractMarkdownOutline(markdown), [markdown]);
 
@@ -140,8 +208,13 @@ export function DocumentReader({ detail, onBack, onImageClick, onThreadsChanged 
   const [draft, setDraft] = useState<SelectionDraft | null>(null);
   const [savingDraft, setSavingDraft] = useState(false);
 
+  const [editDraft, setEditDraft] = useState<EditDraft | null>(null);
+  const [editingSaving, setEditingSaving] = useState(false);
+
   const contentRef = useRef<HTMLDivElement | null>(null);
   const composerInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const editPanelRef = useRef<HTMLDivElement | null>(null);
+  const editInputRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
     try {
@@ -160,15 +233,18 @@ export function DocumentReader({ detail, onBack, onImageClick, onThreadsChanged 
   }, [readerToggles]);
 
   useEffect(() => {
-    if (!settingsMenuOpen) return;
+    if (!settingsMenuOpen && !versionMenuOpen) return;
     const onDocClick = (e: MouseEvent) => {
       if (settingsWrapRef.current && !settingsWrapRef.current.contains(e.target as Node)) {
         setSettingsMenuOpen(false);
       }
+      if (versionWrapRef.current && !versionWrapRef.current.contains(e.target as Node)) {
+        setVersionMenuOpen(false);
+      }
     };
     document.addEventListener("mousedown", onDocClick);
     return () => document.removeEventListener("mousedown", onDocClick);
-  }, [settingsMenuOpen]);
+  }, [settingsMenuOpen, versionMenuOpen]);
 
   const readerCssVars = useMemo(
     () => buildReaderStyleVars(readerToggles, readerStyle) as React.CSSProperties,
@@ -237,6 +313,163 @@ export function DocumentReader({ detail, onBack, onImageClick, onThreadsChanged 
     void loadThreads();
   }, [loadThreads]);
 
+  const loadVersions = useCallback(async () => {
+    try {
+      const res = await webApi.listDocVersions(detail.pageId);
+      setVersions(res.versions || []);
+      setCurrentVersionId(res.currentVersionId || "");
+      setViewingVersionId((prev) => {
+        if (prev && res.versions?.some((v) => v.id === prev)) return prev;
+        return res.currentVersionId || "";
+      });
+    } catch {
+      // non-fatal
+    }
+  }, [detail.pageId]);
+
+  useEffect(() => {
+    setViewingVersionId("");
+    setViewingVersionDetail(null);
+    setCleanNotice("");
+    setCleanError("");
+    void loadVersions();
+    void webApi
+      .listDocCleanJobs(detail.pageId)
+      .then((res) => {
+        const running = (res.items || []).find(
+          (j) => j.status === "queued" || j.status === "running",
+        );
+        setActiveCleanJob(running || null);
+      })
+      .catch(() => {
+        setActiveCleanJob(null);
+      });
+  }, [detail.pageId, loadVersions]);
+
+  const selectVersion = useCallback(
+    async (versionId: string) => {
+      setVersionMenuOpen(false);
+      if (!versionId || versionId === currentVersionId) {
+        setViewingVersionId(currentVersionId);
+        setViewingVersionDetail(null);
+        return;
+      }
+      setVersionBusy(true);
+      try {
+        const ver = await webApi.getDocVersion(detail.pageId, versionId);
+        setViewingVersionId(ver.id);
+        setViewingVersionDetail(ver);
+      } catch (e) {
+        setCleanError(e instanceof Error ? e.message : "加载历史版本失败");
+      } finally {
+        setVersionBusy(false);
+      }
+    },
+    [currentVersionId, detail.pageId],
+  );
+
+  const handleActivateViewingVersion = useCallback(async () => {
+    if (!viewingVersionId || viewingVersionId === currentVersionId) return;
+    setVersionBusy(true);
+    try {
+      const res = await webApi.activateDocVersion(detail.pageId, viewingVersionId);
+      setVersions(res.versions || []);
+      setCurrentVersionId(res.currentVersionId || "");
+      setViewingVersionId(res.currentVersionId || "");
+      setViewingVersionDetail(null);
+      setCleanNotice("已将该历史版本设为当前生效版本。");
+      onDocUpdated?.();
+      void loadThreads();
+    } catch (e) {
+      setCleanError(e instanceof Error ? e.message : "切换版本失败");
+    } finally {
+      setVersionBusy(false);
+    }
+  }, [viewingVersionId, currentVersionId, detail.pageId, onDocUpdated, loadThreads]);
+
+  const handleStartDocClean = useCallback(async () => {
+    setCleanSubmitting(true);
+    setCleanError("");
+    setCleanNotice("");
+    try {
+      const baseVid = viewingVersionId || currentVersionId || "";
+      const job = await webApi.startDocClean(detail.pageId, {
+        instruction: cleanInstruction.trim(),
+        baseVersionId: baseVid,
+      });
+      setActiveCleanJob(job);
+      setCleanModalOpen(false);
+      setCleanInstruction("");
+    } catch (e) {
+      setCleanError(e instanceof Error ? e.message : "发起 AI 清洗失败");
+    } finally {
+      setCleanSubmitting(false);
+    }
+  }, [detail.pageId, cleanInstruction, viewingVersionId, currentVersionId]);
+
+  useEffect(() => {
+    if (
+      !activeCleanJob ||
+      (activeCleanJob.status !== "queued" && activeCleanJob.status !== "running")
+    ) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      void webApi
+        .getDocCleanJob(activeCleanJob.jobId)
+        .then((next) => {
+          setActiveCleanJob(next);
+          if (next.status === "done") {
+            setViewingVersionId(next.targetVersionId || "");
+            setViewingVersionDetail(null);
+            setCleanNotice(next.warning || next.stage || "AI 清洗完成，已切换至新版本。");
+            void loadVersions();
+            void loadThreads();
+            onDocUpdated?.();
+          } else if (next.status === "error") {
+            setCleanError(next.error || "AI 清洗失败");
+          }
+        })
+        .catch(() => {});
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [activeCleanJob, loadVersions, loadThreads, onDocUpdated]);
+
+  const currentVersionIndex = useMemo(
+    () => versions.findIndex((v) => v.id === (viewingVersionId || currentVersionId)),
+    [versions, viewingVersionId, currentVersionId],
+  );
+  const activeVersionMeta =
+    currentVersionIndex >= 0 ? versions[currentVersionIndex] : versions[versions.length - 1] || null;
+  const hasCleanedVersion = versions.some((v) => v.stage === "cleaned");
+  const readerStage: ContentStage = useMemo(() => {
+    const verStage = activeVersionMeta?.stage;
+    if (verStage === "cleaned") return 4;
+    if (verStage === "markdown") return 3;
+    if (verStage === "raw_text") return 2;
+    if (verStage === "original") return 1;
+    if (detail.contentStage) return detail.contentStage;
+    return inferPageContentStage(detail.data, {
+      markdownBody: baseMarkdown,
+      hasCleanedVersion,
+    });
+  }, [activeVersionMeta?.stage, detail, baseMarkdown, hasCleanedVersion]);
+  const isCleanRunning = Boolean(
+    activeCleanJob && (activeCleanJob.status === "queued" || activeCleanJob.status === "running"),
+  );
+  const displayThreads = useMemo(() => {
+    if (!isPreviewingHistory || !viewingVersionDetail?.annotationsSnapshot?.length) {
+      return threads;
+    }
+    const snapMap = new Map(
+      viewingVersionDetail.annotationsSnapshot.map((s) => [s.id, s.quote]),
+    );
+    return threads.map((t) => ({
+      ...t,
+      quoteText: snapMap.get(t.id) ?? t.quoteText,
+    }));
+  }, [isPreviewingHistory, viewingVersionDetail, threads]);
+
   // IntersectionObserver for active TOC heading
   useEffect(() => {
     const container = contentRef.current;
@@ -290,25 +523,26 @@ export function DocumentReader({ detail, onBack, onImageClick, onThreadsChanged 
       top,
       left,
     });
+    setEditDraft(null);
     setTimeout(() => composerInputRef.current?.focus(), 0);
   };
 
-  const handleSaveDraft = async (forceNeedAi?: boolean) => {
+  const handleSaveDraft = async (forceNeedAi?: boolean, overrideColor?: Color) => {
     if (!draft || savingDraft) return;
     const needAi = forceNeedAi ?? draft.needAi;
+    const color = overrideColor ?? draft.color;
     setSavingDraft(true);
     try {
       const created = await webApi.createThread({
         pageId: detail.pageId,
         quoteText: draft.quoteText,
         headingContext: draft.headingContext,
-        color: draft.color,
+        color,
         question: draft.question.trim(),
         needAi,
       });
       setThreads((prev) => [created, ...prev]);
       setExpandedThreadId(created.id);
-      setThreadsOpen(true);
       setDraft(null);
       window.getSelection()?.removeAllRanges();
       onThreadsChanged?.();
@@ -375,18 +609,158 @@ export function DocumentReader({ detail, onBack, onImageClick, onThreadsChanged 
     }
   };
 
+  const linkedAnnotationIds = useMemo(() => {
+    const s = new Set<string>();
+    for (const t of threads) {
+      if (t.annotationId) s.add(t.annotationId);
+    }
+    return s;
+  }, [threads]);
+
+  const unlinkedLocalMarks = useMemo(() => {
+    const out: Array<{
+      id: string;
+      kind: "annotation" | "video";
+      text: string;
+      note: string;
+      color: string;
+      headingContext: string;
+    }> = [];
+    for (const a of detail.data?.annotations ?? []) {
+      if (linkedAnnotationIds.has(a.id)) continue;
+      out.push({
+        id: a.id,
+        kind: "annotation",
+        text: a.text || "",
+        note: a.note || "",
+        color: a.color || "yellow",
+        headingContext: "网页标注",
+      });
+    }
+    for (const vm of detail.data?.videoMarks ?? []) {
+      if (linkedAnnotationIds.has(vm.id)) continue;
+      const sec = Math.max(0, Math.floor(vm.time || 0));
+      const mm = String(Math.floor(sec / 60)).padStart(2, "0");
+      const ss = String(sec % 60).padStart(2, "0");
+      out.push({
+        id: vm.id,
+        kind: "video",
+        text: vm.text || "",
+        note: vm.note || "",
+        color: vm.color || "yellow",
+        headingContext: `视频时间点 ${mm}:${ss}`,
+      });
+    }
+    return out;
+  }, [detail.data, linkedAnnotationIds]);
+
+  const handlePromoteLocalMark = async (
+    mark: { id: string; text: string; note: string; color: string; headingContext: string },
+  ) => {
+    if (submittingId) return;
+    setSubmittingId(`local:${mark.id}`);
+    setThreadsError("");
+    try {
+      const created = await webApi.createThread({
+        pageId: detail.pageId,
+        annotationId: mark.id,
+        quoteText: mark.text.slice(0, 4000),
+        headingContext: mark.headingContext,
+        color: mark.color,
+        question: mark.note.trim(),
+        needAi: true,
+      });
+      setThreads((prev) => [created, ...prev.filter((t) => t.id !== created.id)]);
+      setExpandedThreadId(created.id);
+      onThreadsChanged?.();
+    } catch (err) {
+      setThreadsError(err instanceof Error ? err.message : "提交待处理失败");
+    } finally {
+      setSubmittingId(null);
+    }
+  };
+
   const filteredThreads = useMemo(() => {
     if (statusFilter === "all") return threads;
     return threads.filter((t) => t.status === statusFilter);
   }, [threads, statusFilter]);
 
+  const visibleLocalMarks = useMemo(() => {
+    if (statusFilter === "all" || statusFilter === "note") return unlinkedLocalMarks;
+    return [];
+  }, [unlinkedLocalMarks, statusFilter]);
+
   const counts = useMemo(() => {
-    const c = { all: threads.length, open: 0, pending_review: 0, resolved: 0, note: 0 };
+    const c = { all: threads.length + unlinkedLocalMarks.length, open: 0, pending_review: 0, resolved: 0, note: unlinkedLocalMarks.length };
     for (const t of threads) {
       if (t.status in c) c[t.status as keyof typeof c]++;
     }
     return c;
-  }, [threads]);
+  }, [threads, unlinkedLocalMarks.length]);
+
+  const handleHighlightClick = (targetId: string, el?: HTMLElement) => {
+    // 正在划词时（例如双击选中高亮里的词）优先走新建批注面板，不叠加编辑面板
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed && sel.toString().trim()) return;
+    const target = resolveAnnotationEditTarget(targetId, threads, unlinkedLocalMarks);
+    if (!target) return;
+    setEditDraft({
+      targetId,
+      ...target,
+      color: (target.color || "yellow") as Color,
+      ...panelPosition(el),
+    });
+  };
+
+  const handleSaveEdit = async (opts?: { color?: Color; needAi?: boolean }) => {
+    if (!editDraft || editingSaving) return;
+    const color = opts?.color ?? editDraft.color;
+    const question = editDraft.question;
+    setEditingSaving(true);
+    setThreadsError("");
+    try {
+      if (editDraft.threadId) {
+        const updated = await webApi.patchThread(editDraft.threadId, {
+          question,
+          color,
+          ...(opts?.needAi ? { status: "open" as ThreadStatus } : {}),
+        });
+        setThreads((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+      } else {
+        const created = await webApi.createThread({
+          pageId: detail.pageId,
+          annotationId: editDraft.annotationId,
+          quoteText: editDraft.quoteText,
+          headingContext: editDraft.headingContext,
+          color,
+          question,
+          needAi: opts?.needAi === true,
+        });
+        setThreads((prev) => [created, ...prev.filter((t) => t.id !== created.id)]);
+      }
+      setEditDraft(null);
+      onThreadsChanged?.();
+    } catch (err) {
+      setThreadsError(err instanceof Error ? err.message : "保存批注失败");
+    } finally {
+      setEditingSaving(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!editDraft) return;
+    const onPointerDown = (e: MouseEvent) => {
+      const panel = editPanelRef.current;
+      if (panel && e.target instanceof Node && panel.contains(e.target)) return;
+      setEditDraft(null);
+    };
+    document.addEventListener("mousedown", onPointerDown, true);
+    return () => document.removeEventListener("mousedown", onPointerDown, true);
+  }, [editDraft]);
+
+  useEffect(() => {
+    if (editDraft) setTimeout(() => editInputRef.current?.focus(), 0);
+  }, [editDraft?.targetId]);
 
   const hasExternalUrl =
     Boolean(detail.url) &&
@@ -427,12 +801,116 @@ export function DocumentReader({ detail, onBack, onImageClick, onThreadsChanged 
         <div className="lm-reader-topbar-center">
           <span className="lm-reader-source-pill">{sourceLabel}</span>
           {originLabel && <span className="lm-reader-origin-pill">{originLabel}</span>}
+          <StageChevron stage={readerStage} variant="expanded" className="lm-reader-stage" />
           <h1 className="lm-reader-doc-title" title={detail.title}>
             {detail.title}
           </h1>
         </div>
 
         <div className="lm-reader-topbar-right">
+          {versions.length > 0 && (
+            <div className="lm-version-switcher" ref={versionWrapRef}>
+              <button
+                type="button"
+                className="lm-reader-btn compact"
+                disabled={versionBusy || currentVersionIndex <= 0}
+                onClick={() => {
+                  if (currentVersionIndex > 0) {
+                    void selectVersion(versions[currentVersionIndex - 1].id);
+                  }
+                }}
+                title="切换到上一版"
+                aria-label="切换到上一版"
+              >
+                ‹
+              </button>
+              <button
+                type="button"
+                className={`lm-reader-btn compact${versionMenuOpen ? " active" : ""}`}
+                disabled={versionBusy}
+                onClick={() => setVersionMenuOpen((v) => !v)}
+                title="查看文档版本与步骤存档"
+              >
+                {activeVersionMeta
+                  ? `v${activeVersionMeta.versionNo}/${versions.length} · ${activeVersionMeta.stepLabel || activeVersionMeta.stage}`
+                  : `版本 (${versions.length})`}
+              </button>
+              <button
+                type="button"
+                className="lm-reader-btn compact"
+                disabled={versionBusy || currentVersionIndex < 0 || currentVersionIndex >= versions.length - 1}
+                onClick={() => {
+                  if (currentVersionIndex >= 0 && currentVersionIndex < versions.length - 1) {
+                    void selectVersion(versions[currentVersionIndex + 1].id);
+                  }
+                }}
+                title="切换到下一版"
+                aria-label="切换到下一版"
+              >
+                ›
+              </button>
+              {versionMenuOpen && (
+                <div className="lm-version-popover" role="dialog" aria-label="版本步骤存档">
+                  <div className="lm-version-popover-head">
+                    <span>版本与步骤存档（共 {versions.length} 版）</span>
+                  </div>
+                  <div className="lm-version-popover-list">
+                    {[...versions].reverse().map((ver) => {
+                      const parentVer = ver.parentVersionId
+                        ? versions.find((p) => p.id === ver.parentVersionId)
+                        : null;
+                      const isViewing = ver.id === (viewingVersionId || currentVersionId);
+                      return (
+                        <button
+                          key={ver.id}
+                          type="button"
+                          className={`lm-version-item${isViewing ? " viewing" : ""}`}
+                          onClick={() => void selectVersion(ver.id)}
+                        >
+                          <div className="lm-version-item-top">
+                            <strong>
+                              v{ver.versionNo} · {ver.stepLabel || ver.stage}
+                            </strong>
+                            {ver.isCurrent && <span className="lm-version-current-tag">当前版</span>}
+                          </div>
+                          <div className="lm-version-item-meta">
+                            {parentVer ? `上一步：v${parentVer.versionNo} (${parentVer.stepLabel})` : "初始底稿"}
+                            {" · "}
+                            {ver.charCount} 字
+                            {" · "}
+                            {formatTimeShort(ver.createdAt)}
+                          </div>
+                          {ver.instruction && (
+                            <div className="lm-version-item-instruction" title={ver.instruction}>
+                              指令：{ver.instruction}
+                            </div>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+          {markdown && (
+            <button
+              type="button"
+              className={`lm-reader-btn primary${isCleanRunning ? " active" : ""}`}
+              disabled={isCleanRunning}
+              onClick={() => {
+                setCleanError("");
+                setCleanModalOpen(true);
+              }}
+              title="将当前 Markdown 提交给 AI 按指令清洗或重新清洗"
+            >
+              {isCleanRunning
+                ? "AI 清洗中…"
+                : hasCleanedVersion
+                  ? "AI 重新清洗"
+                  : "AI 清洗"}
+            </button>
+          )}
           {hasExternalUrl && (
             <a
               className="lm-reader-btn"
@@ -565,10 +1043,76 @@ export function DocumentReader({ detail, onBack, onImageClick, onThreadsChanged 
             onClick={() => setThreadsOpen((v) => !v)}
             title="折叠/展开标注与 AI 追问栏"
           >
-            标注与追问 ({threads.length})
+            标注与追问 ({counts.all})
           </button>
         </div>
       </header>
+
+      {(isCleanRunning || cleanNotice || cleanError || isPreviewingHistory) && (
+        <div className="lm-reader-status-strip">
+          {isCleanRunning && activeCleanJob && (
+            <div className="lm-reader-strip-row running">
+              <span>
+                {activeCleanJob.stage || "正在后台 AI 清洗…"}
+                {activeCleanJob.totalChunks > 0
+                  ? `（分段 ${activeCleanJob.doneChunks}/${activeCleanJob.totalChunks}）`
+                  : ""}
+                {activeCleanJob.retryCount > 0 ? ` · 已自动校验重试 ${activeCleanJob.retryCount} 次` : ""}
+              </span>
+            </div>
+          )}
+          {isPreviewingHistory && viewingVersionDetail && (
+            <div className="lm-reader-strip-row history">
+              <span>
+                正在预览历史存档 v{viewingVersionDetail.versionNo}（{viewingVersionDetail.stepLabel}，
+                {formatTimeShort(viewingVersionDetail.createdAt)}）
+              </span>
+              <div className="lm-reader-strip-actions">
+                <button
+                  type="button"
+                  className="lm-reader-btn compact primary"
+                  disabled={versionBusy}
+                  onClick={() => void handleActivateViewingVersion()}
+                >
+                  设为当前版
+                </button>
+                <button
+                  type="button"
+                  className="lm-reader-btn compact"
+                  disabled={versionBusy}
+                  onClick={() => void selectVersion(currentVersionId)}
+                >
+                  返回当前版
+                </button>
+              </div>
+            </div>
+          )}
+          {cleanNotice && !isCleanRunning && (
+            <div className="lm-reader-strip-row notice">
+              <span>{cleanNotice}</span>
+              <button
+                type="button"
+                className="lm-reader-btn compact"
+                onClick={() => setCleanNotice("")}
+              >
+                知道了
+              </button>
+            </div>
+          )}
+          {cleanError && (
+            <div className="lm-reader-strip-row error">
+              <span>{cleanError}</span>
+              <button
+                type="button"
+                className="lm-reader-btn compact"
+                onClick={() => setCleanError("")}
+              >
+                关闭
+              </button>
+            </div>
+          )}
+        </div>
+      )}
 
       <div
         className={`lm-reader-grid${tocOpen ? " has-toc" : ""}${threadsOpen ? " has-threads" : ""}`}
@@ -624,6 +1168,8 @@ export function DocumentReader({ detail, onBack, onImageClick, onThreadsChanged 
                 markdown={markdown}
                 annotations={detail.data?.annotations || []}
                 videoMarks={detail.data?.videoMarks || []}
+                threads={displayThreads}
+                onHighlightClick={handleHighlightClick}
                 onImageClick={onImageClick}
                 showContentNumbers={readerToggles.showContentNumbers}
               />
@@ -668,19 +1214,21 @@ export function DocumentReader({ detail, onBack, onImageClick, onThreadsChanged 
             {threadsError && <div className="lm-reader-error">{threadsError}</div>}
 
             <div className="lm-reader-thread-list">
-              {filteredThreads.length === 0 ? (
+              {filteredThreads.length === 0 && visibleLocalMarks.length === 0 ? (
                 <p className="lm-reader-empty">
-                  {threads.length === 0
+                  {counts.all === 0
                     ? "划选左侧正文文字即可创建标注或向 AI 提问。"
                     : "当前状态下暂无标注线程。"}
                 </p>
               ) : (
-                filteredThreads.map((t) => {
+                <>
+                {filteredThreads.map((t) => {
                   const isOpen = expandedThreadId === t.id;
                   const hex = safeHex(t.color);
                   return (
                     <article
                       key={t.id}
+                      id={`lm-thread-card-${t.id}`}
                       className={`lm-thread-card status-${t.status}${isOpen ? " expanded" : ""}`}
                       style={{ "--thread-color": hex } as React.CSSProperties}
                     >
@@ -798,7 +1346,39 @@ export function DocumentReader({ detail, onBack, onImageClick, onThreadsChanged 
                       )}
                     </article>
                   );
-                })
+                })}
+                {visibleLocalMarks.map((m) => {
+                  const cardId = `local:${m.id}`;
+                  const hex = safeHex(m.color);
+                  return (
+                    <article
+                      key={cardId}
+                      id={`lm-thread-card-${cardId}`}
+                      className="lm-thread-card status-note"
+                      style={{ "--thread-color": hex } as React.CSSProperties}
+                    >
+                      <div className="lm-thread-head">
+                        <div className="lm-thread-meta">
+                          <span className="lm-thread-status status-note">笔记</span>
+                          <span className="lm-thread-heading">{m.headingContext}</span>
+                        </div>
+                        {m.text && <blockquote className="lm-thread-quote">{m.text}</blockquote>}
+                        {m.note && <p className="lm-thread-question">{m.note}</p>}
+                        <div className="lm-thread-actions" style={{ marginTop: "6px" }}>
+                          <button
+                            type="button"
+                            className="lm-composer-ai-btn"
+                            disabled={submittingId === cardId}
+                            onClick={() => void handlePromoteLocalMark(m)}
+                          >
+                            {submittingId === cardId ? "提交中…" : "待处理"}
+                          </button>
+                        </div>
+                      </div>
+                    </article>
+                  );
+                })}
+                </>
               )}
             </div>
           </aside>
@@ -876,6 +1456,77 @@ export function DocumentReader({ detail, onBack, onImageClick, onThreadsChanged 
         </div>
       )}
 
+      {editDraft && (
+        <div
+          ref={editPanelRef}
+          className="lm-selection-composer lm-annotation-editor"
+          style={{ top: `${editDraft.top}px`, left: `${editDraft.left}px` }}
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          <div className="lm-composer-colors">
+            {PALETTE.map((c) => (
+              <button
+                key={c}
+                type="button"
+                className={`lm-color-dot${editDraft.color === c ? " active" : ""}`}
+                style={{ backgroundColor: safeHex(c) }}
+                aria-label={`改为颜色 ${c}（双击直接保存）`}
+                title="双击直接用该颜色保存"
+                onClick={() => setEditDraft((prev) => (prev ? { ...prev, color: c } : null))}
+                onDoubleClick={() => void handleSaveEdit({ color: c })}
+              />
+            ))}
+            <button
+              type="button"
+              className="lm-composer-close"
+              onClick={() => setEditDraft(null)}
+              aria-label="关闭"
+            >
+              ×
+            </button>
+          </div>
+          <textarea
+            ref={editInputRef}
+            rows={3}
+            placeholder="编辑这条批注（Enter 保存，Cmd/Ctrl+Enter 待处理）…"
+            value={editDraft.question}
+            onChange={(e) =>
+              setEditDraft((prev) => (prev ? { ...prev, question: e.target.value } : null))
+            }
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                setEditDraft(null);
+              } else if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                e.preventDefault();
+                void handleSaveEdit({ needAi: true });
+              } else if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                void handleSaveEdit();
+              }
+            }}
+          />
+          <div className="lm-composer-footer">
+            <button
+              type="button"
+              className="lm-reader-btn primary"
+              disabled={editingSaving}
+              onClick={() => void handleSaveEdit()}
+            >
+              {editingSaving ? "保存中…" : "保存"}
+            </button>
+            <button
+              type="button"
+              className="lm-composer-ai-btn"
+              disabled={editingSaving}
+              title="保存并交给 AI 解答（Cmd/Ctrl+Enter）"
+              onClick={() => void handleSaveEdit({ needAi: true })}
+            >
+              待处理
+            </button>
+          </div>
+        </div>
+      )}
+
       {draft && (
         <div
           className="lm-selection-composer"
@@ -889,8 +1540,10 @@ export function DocumentReader({ detail, onBack, onImageClick, onThreadsChanged 
                 type="button"
                 className={`lm-color-dot${draft.color === c ? " active" : ""}`}
                 style={{ backgroundColor: safeHex(c) }}
-                aria-label={`选择颜色 ${c}`}
+                aria-label={`选择颜色 ${c}（双击直接标注）`}
+                title="双击直接用该颜色标注"
                 onClick={() => setDraft((prev) => (prev ? { ...prev, color: c } : null))}
+                onDoubleClick={() => void handleSaveDraft(false, c)}
               />
             ))}
             <button
@@ -909,7 +1562,7 @@ export function DocumentReader({ detail, onBack, onImageClick, onThreadsChanged 
           <textarea
             ref={composerInputRef}
             rows={3}
-            placeholder="输入批注或向 AI 提问（Enter 保存笔记，Cmd/Ctrl+Enter 交给 AI）…"
+            placeholder="写下想法或向 AI 提问（Enter 保存，Cmd/Ctrl+Enter 待处理）…"
             value={draft.question}
             onChange={(e) =>
               setDraft((prev) => (prev ? { ...prev, question: e.target.value } : null))
@@ -922,29 +1575,95 @@ export function DocumentReader({ detail, onBack, onImageClick, onThreadsChanged 
                 void handleSaveDraft(true);
               } else if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
-                void handleSaveDraft();
+                void handleSaveDraft(false);
               }
             }}
           />
           <div className="lm-composer-footer">
-            <label className="lm-composer-ai-toggle">
-              <input
-                type="checkbox"
-                checked={draft.needAi}
-                onChange={(e) =>
-                  setDraft((prev) => (prev ? { ...prev, needAi: e.target.checked } : null))
-                }
-              />
-              <span>交给 AI 解答</span>
-            </label>
             <button
               type="button"
               className="lm-reader-btn primary"
               disabled={savingDraft}
-              onClick={() => void handleSaveDraft()}
+              onClick={() => void handleSaveDraft(false)}
             >
-              {savingDraft ? "保存中…" : draft.needAi ? "提交 AI 追问" : "保存笔记"}
+              {savingDraft ? "保存中…" : "保存"}
             </button>
+            <button
+              type="button"
+              className="lm-composer-ai-btn"
+              disabled={savingDraft}
+              title="保存并交给 AI 解答（Cmd/Ctrl+Enter）"
+              onClick={() => void handleSaveDraft(true)}
+            >
+              待处理
+            </button>
+          </div>
+        </div>
+      )}
+      {cleanModalOpen && (
+        <div
+          className="lm-clean-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="AI 清洗与重新清洗"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !cleanSubmitting) {
+              setCleanModalOpen(false);
+            }
+          }}
+        >
+          <div className="lm-clean-modal">
+            <div className="lm-clean-modal-head">
+              <h3>{hasCleanedVersion ? "AI 重新清洗文档" : "AI 清洗文档"}</h3>
+              <button
+                type="button"
+                className="lm-composer-close"
+                disabled={cleanSubmitting}
+                onClick={() => setCleanModalOpen(false)}
+                aria-label="关闭"
+              >
+                ×
+              </button>
+            </div>
+            <p className="lm-clean-modal-desc">
+              以当前正在查看的 Markdown（
+              {activeVersionMeta
+                ? `v${activeVersionMeta.versionNo} · ${activeVersionMeta.stepLabel}`
+                : "当前文档"}
+              ）作为输入，由服务端 DeepSeek 后台异步清洗并产出新的 Markdown 版本，原版本将自动保留在版本存档中，可随时前后切换。
+            </p>
+            <textarea
+              className="lm-clean-modal-textarea"
+              rows={5}
+              placeholder="告诉 AI 应该怎么修改或清洗这份文档（例如：去掉口水话并按主题分章、只保留章节标题时间戳、合并零碎段落…）。留空则按默认规则清洗。"
+              value={cleanInstruction}
+              onChange={(e) => setCleanInstruction(e.target.value)}
+              autoFocus
+            />
+            {threads.length > 0 && (
+              <p className="lm-clean-modal-hint">
+                检测到当前文档已有 {threads.length} 条划词标注/追问：清洗时将自动继承原文定位，并在完成后校验数量、长度与正文匹配度；若未通过将自动重试。
+              </p>
+            )}
+            {cleanError && <p className="lm-clean-modal-error">{cleanError}</p>}
+            <div className="lm-clean-modal-actions">
+              <button
+                type="button"
+                className="lm-reader-btn"
+                disabled={cleanSubmitting}
+                onClick={() => setCleanModalOpen(false)}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="lm-reader-btn primary"
+                disabled={cleanSubmitting}
+                onClick={() => void handleStartDocClean()}
+              >
+                {cleanSubmitting ? "提交中…" : "开始后台 AI 清洗"}
+              </button>
+            </div>
           </div>
         </div>
       )}
