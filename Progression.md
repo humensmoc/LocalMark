@@ -18,12 +18,13 @@
 - 范围：全媒介划词弹窗统一与网页/视频 AI 追问闭环、卡片问答指标、四阶段进度条、仪表盘媒介/问答筛选、卡片底栏紧凑与窄卡自适应、三端媒介图标、网页版批注就地编辑与双击颜色保存、文档版本存档与 AI 清洗/重新清洗、播客导入复用文档清洗链路并去除正文时间码。逐项细节见 `0.3.78`–`0.3.85` 各条目。
 - 版本与构建：从 `0.3.85` 升至 `0.4.0`，同步 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json`；`npm run build`、`npm run build:web` 通过，`dist/manifest.json` 为 `0.4.0`，网页端产出 `index-B9iguSlg.js` 与 `index-C0S2QHjc.css`。
 - 验证：Vitest **37 个文件、321 项全部通过**；服务端 pytest **26/26 通过**。
-- 未完成：尚未提交 Git、尚未推送 `origin/master`、尚未把 0.4.0 的 `server/static/` 与完整 `server/app/` 部署到 `liserverlite`；线上目前只单独同步过播客导入与文档清洗相关服务端文件。commit 拆分方案待用户确认。
+- 提交与部署：已按 9 个提交落地并推送 `origin/master`：`b264e6e` 扩展划词/AI 闭环、`3f3d1a4` 网页阅读器与上传、`3d944f2` 扩展默认 Key、`fe06fec` 播客服务端、`b07f505` 服务端文档版本与清洗、`1a95599` 扩展卡片/筛选/四阶段/图标、`91611b5` 网页卡片与批注、`b05dd81` 文档、`312e0f6` v0.4.0 发布构建。已将 `server/app/` 与 `server/static/` 同步至 `liserverlite` 并重启 `localmark-api.service`，服务 `active`，`/api/health` 返回 `{"ok":true}`；线上首页引用 `index-B9iguSlg.js`、`index-C0S2QHjc.css`，脚本内含 `0.4.0`，`document_versions` 与 `doc_clean_jobs` 表已存在。未验证：真实 Chrome 重载扩展 `v0.4.0` 后的现场交互（划词、追问、四阶段、批注编辑）待用户确认。
 
 #### 会话补充
 
-- 2026-12-08 · `commit-split-plan-revised`：按 `git-split-commit-and-sync` 重新拆分本地改动。上一版 7 组把版本级功能合并过粗，且未说明共享文件的 hunk 暂存方式；本次改为 9 个原子提交（0.3.78 扩展划词/AI 闭环、0.3.78 Web 阅读器/上传、0.3.79 扩展默认 Key、0.3.79–0.3.81 服务端文档版本与清洗、0.3.80–0.3.83 扩展卡片/筛选/四阶段/图标、0.3.80–0.3.85 Web 卡片与批注、播客服务端、文档、0.4.0 发布构建），并明确 `PageCard.tsx`、`ui.css`、`model.ts`、`App.tsx`、`DocumentReader.tsx`、`styles.css`、`Progression.md` 等共享文件用 `git add -p` 按版本拆分；`dist/` 与 `server/static/` 因无法还原中间构建，统一留在最终 release commit。方案待用户确认后执行，尚未提交或推送。
+- 2026-12-08 · `commit-split-plan-revised`：按 `git-split-commit-and-sync` 重新拆分本地改动。上一版 7 组把版本级功能合并过粗，且未说明共享文件的 hunk 暂存方式；本次改为 9 个原子提交（0.3.78 扩展划词/AI 闭环、0.3.78 Web 阅读器/上传、0.3.79 扩展默认 Key、0.3.79–0.3.81 服务端文档版本与清洗、0.3.80–0.3.83 扩展卡片/筛选/四阶段/图标、0.3.80–0.3.85 Web 卡片与批注、播客服务端、文档、0.4.0 发布构建），并明确 `PageCard.tsx`、`ui.css`、`model.ts`、`App.tsx`、`DocumentReader.tsx`、`styles.css`、`Progression.md` 等共享文件用 `git add -p` 按版本拆分；`dist/` 与 `server/static/` 因无法还原中间构建，统一留在最终 release commit。该方案随后获用户确认并执行。
 - 2026-12-08 · `commit-message-format-correction`：用户指出 commit message 应使用中文，且每条必须以 `- `（短横线加空格）开头。核对 `git-split-commit-and-sync` 的 Commit Message 规范第 1 条确实写明 `- <type>[(scope)]: <具体改动摘要>`（开头固定加 `- `），上一版遗漏；已按此重列 9 条中文标题，分组与文件范围不变，仍待用户确认后提交。
+- 2026-12-08 · `commit-execution-and-deploy`：按确认后的 9 组执行提交时，因多个共享文件（`PageCard.tsx`、`model.ts`、`App.tsx`、`DocumentReader.tsx`、`styles.css`、`Progression.md`）的改动高度交织，实际采用整文件归组而非 hunk 级拆分：0.3.78 划词/AI 文件归第一组，`App/api/ArticleMarkdown` 归网页阅读器组，`PageCard/model/ui/TagFilters/StageChevron/MediaBadge` 归扩展卡片组，`DocumentReader/styles/annotationEdit` 归网页卡片组，`Progression.md` 整体放入 release 提交；各 commit 消息已在标题中覆盖其实际包含的版本范围。9 个提交为 `b264e6e`、`3f3d1a4`、`3d944f2`、`fe06fec`、`b07f505`、`1a95599`、`91611b5`、`b05dd81`、`312e0f6`，已推送 `origin/master`；随后同步 `server/app/` 与 `server/static/` 至 `liserverlite` 并重启服务，线上 `index-B9iguSlg.js` 含 `0.4.0`，`/api/health` 正常。
 
 ## 0.3 系列：字幕段落阅读与标注交互
 
