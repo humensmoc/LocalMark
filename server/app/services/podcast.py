@@ -47,6 +47,16 @@ HERMES_PODCAST_CLEAN_RULES = """【播客整理成稿规范（严格执行）】
 4. 若参考材料中有官方时间轴的名词/作品/人物解释，用 `> **注释｜标题**：内容` 引用块插到对应位置；话题推进类条目融进正文。
 5. 正文是忠实整理而非摘要：保留说话人与观点，删口癖与重复，合并碎片句，改正同音错字，英文专名保留拉丁原文，不扩写凑字数。"""
 
+# 播客导入默认复用文档清洗链路（doc_clean），而不是视频整理链路（video_clean）。
+# 目标：新导入的播客稿与手动「AI 重新清洗」结果一致——正文不带时间码，章节标题保留起点时间，
+# 官方时间轴条目作为章节/参考注释融入正文。
+PODCAST_IMPORT_CLEAN_INSTRUCTION = (
+    "不要出现正文段落时间序号，只保留章节标题的时间戳；合并零碎段落，不要把一句话拆断。"
+    "章节标题统一写成 `## 章节名（MM:SS）`，时间取该章开头对应的真实时间码，章节按时间递增排列，数量控制在 10–14 个。"
+    "章内用 `###` 话题小标题分段；官方时间轴中的名词、作品、人物解释统一放进本章末尾的 `> **参考注释**` 引用块，不要为注释单独建标题。"
+    "必须忠实保留全部信息与细节，不得压缩或摘要；链接不要展开成长地址，给超链接命名。"
+)
+
 
 @dataclass(frozen=True)
 class PodcastTimelineEntry:
@@ -699,11 +709,13 @@ class PodcastService:
         *,
         episode_fetcher: Callable[[str], XiaoyuzhouEpisode] | None = None,
         asr_runner: Callable[[str, str, Callable[[str], None]], list[dict[str, Any]]] | None = None,
+        doc_clean_service: Any = None,
     ) -> None:
         self._settings = settings
         self._docs_service = docs_service
         self._asr_service = asr_service
         self._video_clean_service = video_clean_service
+        self._doc_clean_service = doc_clean_service
         self._episode_fetcher = episode_fetcher or fetch_xiaoyuzhou_episode
         self._asr_runner = asr_runner
         self._lock = threading.Lock()
@@ -1072,8 +1084,87 @@ class PodcastService:
                 job.asr_cues_count = len(cues)
                 job.updated_at = time.time()
 
+            platform_tag = (
+                "机核"
+                if episode.platform == "gcores"
+                else "Apple Podcasts"
+                if episode.platform == "apple"
+                else "小宇宙"
+            )
+            raw_markdown = render_raw_podcast_markdown(episode, cues, provider=job.provider)
             markdown_body = ""
-            if deepseek_api_key and not skip_clean:
+            clean_error = ""
+            page_result: dict[str, Any] | None = None
+            doc_clean = self._doc_clean_service
+            use_doc_clean = bool(deepseek_api_key) and not skip_clean and doc_clean is not None
+
+            if use_doc_clean and doc_clean is not None:
+                self._set_stage(job, "正在写入原始逐字稿并启动 AI 清洗…", phase="saving")
+                page_result = self._docs_service.upsert_markdown(
+                    job.user_id,
+                    source_path=f"podcasts/{episode.platform}/{episode.eid}.md",
+                    title=episode.title,
+                    markdown_body=raw_markdown,
+                    tags=list(dict.fromkeys([*tags, "播客", platform_tag])),
+                    category=category or "访谈",
+                    doc_origin=episode.platform,
+                    source_type="podcast_transcript",
+                    url=episode.url,
+                    author=episode.podcast_name,
+                    published=episode.published,
+                    site=platform_tag,
+                    force=True,
+                    record_version=False,
+                )
+                pid = str(page_result["pageId"])
+                doc_clean.record_version(
+                    job.user_id,
+                    pid,
+                    stage="raw_text",
+                    step_label="语音识别原始逐字稿",
+                    markdown_body=raw_markdown,
+                )
+                try:
+                    clean_job = doc_clean.submit_clean_job(
+                        job.user_id,
+                        pid,
+                        instruction=PODCAST_IMPORT_CLEAN_INSTRUCTION,
+                        deepseek_api_key=deepseek_api_key,
+                        deepseek_model=deepseek_model,
+                        deepseek_base_url=deepseek_base_url,
+                        step_label="AI 整理成稿",
+                    )
+                    clean_job_id = str(clean_job["jobId"])
+                    chunk_progress_re = re.compile(r"(\d+)\s*/\s*(\d+)")
+                    deadline = time.time() + 1800.0
+                    while time.time() < deadline:
+                        state = doc_clean.get_job(job.user_id, clean_job_id)
+                        c_stage = str(state.get("stage") or "").strip()
+                        if c_stage:
+                            m_prog = chunk_progress_re.search(c_stage)
+                            with self._lock:
+                                job.phase = "cleaning"
+                                job.stage = c_stage
+                                if m_prog:
+                                    job.clean_done_chunks = int(m_prog.group(1))
+                                    job.clean_total_chunks = int(m_prog.group(2))
+                                job.updated_at = time.time()
+                            self._persist_job(job)
+                        if state.get("status") == "done":
+                            with self._lock:
+                                job.clean_used = True
+                                if job.clean_total_chunks > 0:
+                                    job.clean_done_chunks = job.clean_total_chunks
+                            break
+                        if state.get("status") == "error":
+                            clean_error = str(state.get("error") or c_stage or "AI 清洗失败")
+                            break
+                        time.sleep(1.5)
+                    else:
+                        clean_error = "AI 清洗超时"
+                except Exception as exc:
+                    clean_error = str(exc) or "AI 清洗失败"
+            elif deepseek_api_key and not skip_clean:
                 self._set_stage(job, f"语音识别完成（共 {len(cues)} 段），正在启动 DeepSeek 分段整理…", phase="cleaning")
                 timeline_hint = ""
                 if episode.timelines:
@@ -1138,36 +1229,56 @@ class PodcastService:
                     time.sleep(1.5)
 
             if not markdown_body:
-                markdown_body = render_raw_podcast_markdown(episode, cues, provider=job.provider)
+                markdown_body = raw_markdown
 
             self._set_stage(job, "正在写入 LocalMark 统一文档库…", phase="saving")
-            platform_tag = (
-                "机核"
-                if episode.platform == "gcores"
-                else "Apple Podcasts"
-                if episode.platform == "apple"
-                else "小宇宙"
-            )
-            result = self._docs_service.upsert_markdown(
-                job.user_id,
-                source_path=f"podcasts/{episode.platform}/{episode.eid}.md",
-                title=episode.title,
-                markdown_body=markdown_body,
-                tags=list(dict.fromkeys([*tags, "播客", platform_tag])),
-                category=category or "访谈",
-                doc_origin=episode.platform,
-                source_type="podcast_transcript",
-                url=episode.url,
-                author=episode.podcast_name,
-                published=episode.published,
-                site=platform_tag,
-                force=True,
-            )
+            if page_result is None:
+                result = self._docs_service.upsert_markdown(
+                    job.user_id,
+                    source_path=f"podcasts/{episode.platform}/{episode.eid}.md",
+                    title=episode.title,
+                    markdown_body=markdown_body,
+                    tags=list(dict.fromkeys([*tags, "播客", platform_tag])),
+                    category=category or "访谈",
+                    doc_origin=episode.platform,
+                    source_type="podcast_transcript",
+                    url=episode.url,
+                    author=episode.podcast_name,
+                    published=episode.published,
+                    site=platform_tag,
+                    force=True,
+                    record_version=False,
+                )
+                if self._doc_clean_service is not None:
+                    pid = str(result["pageId"])
+                    raw_ver = self._doc_clean_service.record_version(
+                        job.user_id,
+                        pid,
+                        stage="raw_text",
+                        step_label="语音识别原始逐字稿",
+                        markdown_body=raw_markdown,
+                    )
+                    if job.clean_used:
+                        self._doc_clean_service.record_version(
+                            job.user_id,
+                            pid,
+                            stage="cleaned",
+                            step_label="AI 整理成稿",
+                            markdown_body=markdown_body,
+                            parent_version_id=raw_ver["id"],
+                        )
+            else:
+                result = page_result
             with self._lock:
                 job.page_id = str(result["pageId"])
                 job.status = "done"
                 job.phase = "done"
-                job.stage = "AI 精整与入库完成" if job.clean_used else "语音转写与入库完成（未精校逐字稿）"
+                if job.clean_used:
+                    job.stage = "AI 精整与入库完成"
+                elif clean_error:
+                    job.stage = f"语音转写完成，AI 整理失败：{clean_error[:120]}"
+                else:
+                    job.stage = "语音转写与入库完成（未精校逐字稿）"
                 job.updated_at = time.time()
             self._persist_job(job)
         except Exception as exc:
