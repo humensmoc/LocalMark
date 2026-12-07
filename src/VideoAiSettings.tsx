@@ -55,15 +55,15 @@ export function VideoAiSettingsPanel() {
       <h2>视频文字版整理与语音识别</h2>
       <p>
         使用 DeepSeek 将视频原始字幕整理为按自然段（20–35 秒）带真实时间戳的文字版；无官方字幕时可调用
-        LocalMark 服务器的 SenseVoice 语音识别接口生成字幕。API Key 仅保存在本机浏览器。
+        LocalMark 服务器的 SenseVoice 语音识别接口生成字幕。DeepSeek API Key 留空时默认使用服务器配置，无需在前端重复填写。
       </p>
       <form onSubmit={(event) => void save(event)} noValidate>
         <div className="transcript-setting">
-          <label htmlFor="deepseek-api-key">DeepSeek API Key</label>
+          <label htmlFor="deepseek-api-key">DeepSeek API Key（可选，留空用服务器默认）</label>
           <input
             id="deepseek-api-key"
             type={showKey ? "text" : "password"}
-            placeholder="sk-..."
+            placeholder="留空默认使用服务端 Key（如需覆盖可填 sk-...）"
             value={form.deepseekApiKey}
             disabled={!ready || saving}
             onChange={(e) => {
