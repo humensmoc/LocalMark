@@ -1,10 +1,20 @@
 import React, { useMemo, useRef, useState } from "react";
 import { colorInfo, type Annotation, type Color, type VideoMark } from "../../src/model";
 
+export type ThreadHighlightItem = {
+  id: string;
+  annotationId?: string;
+  quoteText?: string;
+  color?: string;
+  status?: string;
+};
+
 type Props = {
   markdown: string;
   annotations?: Annotation[];
   videoMarks?: VideoMark[];
+  threads?: ThreadHighlightItem[];
+  onHighlightClick?: (targetId: string, el?: HTMLElement) => void;
   onImageClick?: (src: string) => void;
   showContentNumbers?: boolean;
   compact?: boolean;
@@ -334,6 +344,10 @@ type RenderContext = {
   assignedIds: Set<string>;
   lastHighlightHex: string | null;
   onImageClick?: (src: string) => void;
+  threads: ThreadHighlightItem[];
+  threadByAnnotationId: Map<string, ThreadHighlightItem>;
+  matchedThreadIds: Set<string>;
+  onHighlightClick?: (targetId: string, el?: HTMLElement) => void;
   citeSources: Map<string, CiteSourceInfo>;
   activeCiteRefId: string | null;
   disableCitations?: boolean;
@@ -342,6 +356,57 @@ type RenderContext = {
   onCiteJump?: (num: string, refId: string) => void;
   citeSerial: { current: number };
 };
+
+function renderPlainTextWithThreads(
+  slice: string,
+  ctx: RenderContext,
+  keyPrefix: string,
+): React.ReactNode {
+  if (!slice || !ctx.threads.length) return slice;
+  type Hit = { start: number; end: number; thread: ThreadHighlightItem };
+  const hits: Hit[] = [];
+  for (const t of ctx.threads) {
+    const q = (t.quoteText || "").trim();
+    if (q.length < 2 || q.includes("\n")) continue;
+    const pos = slice.indexOf(q);
+    if (pos >= 0) {
+      hits.push({ start: pos, end: pos + q.length, thread: t });
+    }
+  }
+  if (!hits.length) return slice;
+  hits.sort((a, b) => a.start - b.start || (b.end - b.start) - (a.end - a.start));
+  const out: React.ReactNode[] = [];
+  let cursor = 0;
+  let seq = 0;
+  for (const h of hits) {
+    if (h.start < cursor) continue;
+    if (h.start > cursor) out.push(slice.slice(cursor, h.start));
+    const st = h.thread.status;
+    const aiCls = st === "open" ? " ai-open" : st === "pending_review" ? " ai-review" : "";
+    const anchorId = !ctx.matchedThreadIds.has(h.thread.id) ? `lm-thread-mark-${h.thread.id}` : undefined;
+    if (anchorId) ctx.matchedThreadIds.add(h.thread.id);
+    out.push(
+      <mark
+        key={`${keyPrefix}-th-${seq++}`}
+        id={anchorId}
+        className={`article-highlight md-highlight${aiCls}`}
+        data-thread-id={h.thread.id}
+        style={{ ["--mark-color" as string]: safeHex(h.thread.color) }}
+        onClick={(e) => {
+          if (ctx.onHighlightClick) {
+            e.stopPropagation();
+            ctx.onHighlightClick(h.thread.id, e.currentTarget);
+          }
+        }}
+      >
+        {slice.slice(h.start, h.end)}
+      </mark>,
+    );
+    cursor = h.end;
+  }
+  if (cursor < slice.length) out.push(slice.slice(cursor));
+  return out;
+}
 
 function renderInline(
   text: string,
@@ -357,7 +422,7 @@ function renderInline(
   let match: RegExpExecArray | null;
   while ((match = tokenRe.exec(text)) !== null) {
     if (match.index > last) {
-      nodes.push(text.slice(last, match.index));
+      nodes.push(renderPlainTextWithThreads(text.slice(last, match.index), ctx, `${keyPrefix}-p-${idx++}`));
     }
     const key = `${keyPrefix}-${idx++}`;
     if (match[1]) {
@@ -443,20 +508,37 @@ function renderInline(
     } else if (match[13]) {
       const rawInner = match[14];
       const matched = findMarkByText(ctx.lookup, rawInner);
-      const markHex = matched?.hex || "#f2c744";
+      const linkedThread =
+        (matched ? ctx.threadByAnnotationId.get(matched.id) : undefined) ||
+        ctx.threads.find((t) => t.quoteText && normalizeMatchText(t.quoteText) === normalizeMatchText(rawInner));
+      const markHex = (linkedThread ? safeHex(linkedThread.color) : matched?.hex) || "#f2c744";
       ctx.lastHighlightHex = markHex;
       let anchorId: string | undefined;
       if (matched && !ctx.assignedIds.has(matched.id)) {
         ctx.assignedIds.add(matched.id);
         anchorId = `lm-mark-${matched.id}`;
       }
+      const aiCls =
+        linkedThread?.status === "open"
+          ? " ai-open"
+          : linkedThread?.status === "pending_review"
+            ? " ai-review"
+            : "";
       nodes.push(
         <mark
-          className="article-highlight md-highlight"
+          className={`article-highlight md-highlight${aiCls}`}
           key={key}
           id={anchorId}
           data-mark-id={matched?.id}
+          data-thread-id={linkedThread?.id}
           style={{ ["--mark-color" as string]: markHex }}
+          onClick={(e) => {
+            const targetId = linkedThread?.id || (matched ? `local:${matched.id}` : "");
+            if (targetId && ctx.onHighlightClick) {
+              e.stopPropagation();
+              ctx.onHighlightClick(targetId, e.currentTarget);
+            }
+          }}
         >
           {renderInline(rawInner, ctx, `${key}-m`)}
         </mark>,
@@ -499,7 +581,7 @@ function renderInline(
     last = match.index + match[0].length;
   }
   if (last < text.length) {
-    nodes.push(text.slice(last));
+    nodes.push(renderPlainTextWithThreads(text.slice(last), ctx, `${keyPrefix}-tail`));
   }
   return nodes;
 }
@@ -521,6 +603,8 @@ export function ArticleMarkdown({
   markdown,
   annotations,
   videoMarks,
+  threads = [],
+  onHighlightClick,
   onImageClick,
   showContentNumbers = true,
   compact = false,
@@ -587,11 +671,19 @@ export function ArticleMarkdown({
     }
   };
 
+  const threadByAnnotationId = new Map<string, ThreadHighlightItem>();
+  for (const t of threads) {
+    if (t.annotationId) threadByAnnotationId.set(t.annotationId, t);
+  }
   const ctx: RenderContext = {
     lookup: buildLookup(annotations, videoMarks),
     assignedIds: new Set<string>(),
     lastHighlightHex: null,
     onImageClick,
+    threads: compact ? [] : threads,
+    threadByAnnotationId,
+    matchedThreadIds: new Set<string>(),
+    onHighlightClick,
     citeSources,
     activeCiteRefId: activeCite?.refId ?? null,
     onCiteHover: handleCiteHover,

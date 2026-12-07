@@ -1,7 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { colorInfo, type Color, type Page, type Taxonomy } from "../../src/model";
+import { colorInfo, formatThreadStatsBadge, inferPageContentStage, type Color, type ContentStage, type Page, type Taxonomy } from "../../src/model";
+import { StageChevron } from "../../src/StageChevron";
+import { MediaBadge } from "../../src/MediaBadge";
 import {
   webApi,
+  type AnnotationThread,
   type ApiTokenItem,
   type CreatedShareResponse,
   type FilterFacets,
@@ -19,6 +22,9 @@ import {
 import { SharePublicView } from "./SharePublicView";
 import { ArticleMarkdown } from "./ArticleMarkdown";
 import { DocumentReader } from "./DocumentReader";
+
+declare const __LOCALMARK_VERSION__: string;
+const WEB_VERSION = typeof __LOCALMARK_VERSION__ === "string" ? __LOCALMARK_VERSION__ : "dev";
 
 function formatHost(url: string): string {
   try {
@@ -167,7 +173,7 @@ export function App() {
   const [selectedTagIds, setSelectedTagIds] = useState<string[]>([]);
   const [selectedRatings, setSelectedRatings] = useState<RatingFilter[]>([]);
   const [sourceFilter, setSourceFilter] = useState<
-    "" | "web" | "video_transcript" | "podcast_transcript" | "markdown_ai" | "markdown_handwritten"
+    "" | "web" | "video_transcript" | "podcast_transcript" | "markdown_doc" | "markdown_ai" | "markdown_handwritten"
   >("");
   const [threadStatusFilter, setThreadStatusFilter] = useState<"" | ThreadStatus>("");
   const [facets, setFacets] = useState<FilterFacets | undefined>(undefined);
@@ -234,6 +240,26 @@ export function App() {
   const [createdToken, setCreatedToken] = useState("");
   const [tokensBusy, setTokensBusy] = useState(false);
   const [tokensError, setTokensError] = useState("");
+
+  // Manual Markdown upload page state
+  const [showUploadMdModal, setShowUploadMdModal] = useState(false);
+  const [uploadMdTitle, setUploadMdTitle] = useState("");
+  const [uploadMdBody, setUploadMdBody] = useState("");
+  const [uploadMdOrigin, setUploadMdOrigin] = useState<"ai_generated" | "handwritten">("handwritten");
+  const [uploadMdCategory, setUploadMdCategory] = useState("未分类");
+  const [uploadMdTags, setUploadMdTags] = useState("");
+  const [uploadMdDragging, setUploadMdDragging] = useState(false);
+  const [uploadMdBusy, setUploadMdBusy] = useState(false);
+  const [uploadMdError, setUploadMdError] = useState("");
+  const [uploadMdResults, setUploadMdResults] = useState<
+    Array<{ title: string; pageId: string; status: string; sourcePath: string }>
+  >([]);
+  const uploadMdInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Threads for non-reader web detail view (pages without article snapshot)
+  const [detailThreads, setDetailThreads] = useState<AnnotationThread[]>([]);
+  const [detailFollowUps, setDetailFollowUps] = useState<Record<string, string>>({});
+  const [detailThreadBusyId, setDetailThreadBusyId] = useState<string | null>(null);
 
   useEffect(() => {
     void webApi
@@ -322,6 +348,7 @@ export function App() {
     if (!user || !selectedId) {
       setDetail(null);
       setDetailMeta(null);
+      setDetailThreads([]);
       setForceReaderMode(false);
       setDetailError("");
       setFabView("closed");
@@ -331,12 +358,15 @@ export function App() {
     setLoadingDetail(true);
     setDetailError("");
     setFabView("closed");
-    void webApi
-      .getPage(selectedId)
-      .then((res) => {
+    void Promise.all([
+      webApi.getPage(selectedId),
+      webApi.listThreads({ pageId: selectedId, limit: 200 }).catch(() => ({ threads: [] as AnnotationThread[] })),
+    ])
+      .then(([res, thRes]) => {
         if (active) {
           setDetail(res.data);
           setDetailMeta(res);
+          setDetailThreads(thRes.threads || []);
           setCopiedArticleNotice("");
           setShareMode(false);
           setCreatedShare(null);
@@ -655,6 +685,170 @@ export function App() {
     }, 2000);
     return () => window.clearInterval(timer);
   }, [showPodcastModal, user]);
+
+  function parseSimpleMarkdownMeta(filename: string, raw: string): {
+    title: string;
+    tags: string[];
+    category: string;
+  } {
+    let title = "";
+    let category = "";
+    const tags: string[] = [];
+    const fmMatch = /^---\r?\n([\s\S]*?)\r?\n---/.exec(raw);
+    if (fmMatch) {
+      const fm = fmMatch[1];
+      const tMatch = /^title:\s*(.+)$/m.exec(fm);
+      if (tMatch) title = tMatch[1].trim().replace(/^["']|["']$/g, "");
+      const cMatch = /^category:\s*(.+)$/m.exec(fm);
+      if (cMatch) category = cMatch[1].trim().replace(/^["']|["']$/g, "");
+      const inlineTags = /^tags:\s*\[([^\]]*)\]/m.exec(fm);
+      if (inlineTags) {
+        for (const t of inlineTags[1].split(",")) {
+          const clean = t.trim().replace(/^["'#]|["']$/g, "");
+          if (clean) tags.push(clean);
+        }
+      }
+    }
+    if (!title) {
+      const h1 = /^#\s+(.+)$/m.exec(raw);
+      if (h1) title = h1[1].trim();
+    }
+    if (!title) {
+      title = filename.replace(/\.md$/i, "").trim() || "未命名文档";
+    }
+    return { title, tags, category };
+  }
+
+  async function uploadMarkdownFiles(files: FileList | File[]) {
+    const list = Array.from(files).filter((f) => f.size > 0);
+    if (!list.length || uploadMdBusy) return;
+    setUploadMdBusy(true);
+    setUploadMdError("");
+    const extraTags = uploadMdTags
+      .split(/[,，\s]+/)
+      .map((s) => s.trim().replace(/^#/, ""))
+      .filter(Boolean);
+    const out: Array<{ title: string; pageId: string; status: string; sourcePath: string }> = [];
+    try {
+      for (const file of list) {
+        const text = await file.text();
+        if (!text.trim()) continue;
+        const parsed = parseSimpleMarkdownMeta(file.name, text);
+        const safeName = file.name.endsWith(".md") ? file.name : `${file.name}.md`;
+        const prefix = uploadMdOrigin === "ai_generated" ? "_AI生成/手动上传" : "手动上传";
+        const res = await webApi.upsertMarkdownDoc({
+          source_path: `${prefix}/${safeName}`,
+          title: parsed.title,
+          markdown_body: text,
+          category: parsed.category || uploadMdCategory || "未分类",
+          tags: [...new Set([...parsed.tags, ...extraTags])],
+          doc_origin: uploadMdOrigin,
+          force: true,
+        });
+        out.push({
+          title: parsed.title,
+          pageId: res.pageId,
+          status: res.status,
+          sourcePath: res.sourcePath,
+        });
+      }
+      if (out.length) {
+        setUploadMdResults((prev) => [...out, ...prev]);
+      }
+    } catch (err) {
+      setUploadMdError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setUploadMdBusy(false);
+    }
+  }
+
+  async function handleSubmitPastedMarkdown(e: React.FormEvent) {
+    e.preventDefault();
+    if (!uploadMdBody.trim() || uploadMdBusy) return;
+    setUploadMdBusy(true);
+    setUploadMdError("");
+    try {
+      const parsed = parseSimpleMarkdownMeta(uploadMdTitle || "未命名文档.md", uploadMdBody);
+      const finalTitle = uploadMdTitle.trim() || parsed.title;
+      const safeFile = finalTitle.replace(/[\\/:*?"<>|]+/g, "_").slice(0, 80) || "未命名文档";
+      const prefix = uploadMdOrigin === "ai_generated" ? "_AI生成/手动上传" : "手动上传";
+      const extraTags = uploadMdTags
+        .split(/[,，\s]+/)
+        .map((s) => s.trim().replace(/^#/, ""))
+        .filter(Boolean);
+      const res = await webApi.upsertMarkdownDoc({
+        source_path: `${prefix}/${safeFile}.md`,
+        title: finalTitle,
+        markdown_body: uploadMdBody,
+        category: parsed.category || uploadMdCategory || "未分类",
+        tags: [...new Set([...parsed.tags, ...extraTags])],
+        doc_origin: uploadMdOrigin,
+        force: true,
+      });
+      setUploadMdResults((prev) => [
+        { title: finalTitle, pageId: res.pageId, status: res.status, sourcePath: res.sourcePath },
+        ...prev,
+      ]);
+      setUploadMdTitle("");
+      setUploadMdBody("");
+    } catch (err) {
+      setUploadMdError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setUploadMdBusy(false);
+    }
+  }
+
+  async function handleDetailPromoteMark(
+    pageId: string,
+    mark: { id: string; text: string; note: string; color: string; headingContext?: string },
+  ) {
+    if (detailThreadBusyId) return;
+    setDetailThreadBusyId(mark.id);
+    try {
+      const created = await webApi.createThread({
+        pageId,
+        annotationId: mark.id,
+        quoteText: mark.text.slice(0, 4000),
+        headingContext: mark.headingContext || "网页摘录",
+        color: mark.color || "yellow",
+        question: mark.note.trim(),
+        needAi: true,
+      });
+      setDetailThreads((prev) => [created, ...prev.filter((t) => t.id !== created.id)]);
+    } catch (err) {
+      setDetailError(err instanceof Error ? err.message : "提交待处理失败");
+    } finally {
+      setDetailThreadBusyId(null);
+    }
+  }
+
+  async function handleDetailFollowUp(threadId: string) {
+    const text = (detailFollowUps[threadId] || "").trim();
+    if (!text || detailThreadBusyId) return;
+    setDetailThreadBusyId(threadId);
+    try {
+      const res = await webApi.addThreadReply(threadId, { role: "user", bodyMarkdown: text });
+      setDetailThreads((prev) => prev.map((t) => (t.id === threadId ? res.thread : t)));
+      setDetailFollowUps((prev) => ({ ...prev, [threadId]: "" }));
+    } catch (err) {
+      setDetailError(err instanceof Error ? err.message : "发送追问失败");
+    } finally {
+      setDetailThreadBusyId(null);
+    }
+  }
+
+  async function handleDetailPatchThread(threadId: string, status: ThreadStatus) {
+    if (detailThreadBusyId) return;
+    setDetailThreadBusyId(threadId);
+    try {
+      const updated = await webApi.patchThread(threadId, { status });
+      setDetailThreads((prev) => prev.map((t) => (t.id === threadId ? updated : t)));
+    } catch (err) {
+      setDetailError(err instanceof Error ? err.message : "更新状态失败");
+    } finally {
+      setDetailThreadBusyId(null);
+    }
+  }
 
   async function handleSubmitPodcast(e: React.FormEvent) {
     e.preventDefault();
@@ -1110,6 +1304,9 @@ export function App() {
             >
               <span>退出登录</span>
             </button>
+            <div className="muted small" style={{ padding: "4px 10px 2px", opacity: 0.7, textAlign: "right" }}>
+              Web v{WEB_VERSION}
+            </div>
           </div>
         )}
 
@@ -1349,14 +1546,18 @@ export function App() {
                     <div className="podcast-stepper">
                       {PHASE_STEPS.map((st, idx) => {
                         const stepNum = idx + 1;
-                        const isDone = job.status === "done" || rank > stepNum;
+                        const isCleanSkipped =
+                          st.key === "cleaning" &&
+                          (job.status === "done" || rank > stepNum) &&
+                          job.cleanUsed === false;
+                        const isDone = !isCleanSkipped && (job.status === "done" || rank > stepNum);
                         const isCurrent = job.status === "running" && Math.floor(rank) === stepNum;
                         return (
                           <span
                             key={st.key}
-                            className={`podcast-step${isDone ? " done" : ""}${isCurrent ? " current" : ""}`}
+                            className={`podcast-step${isDone ? " done" : ""}${isCurrent ? " current" : ""}${isCleanSkipped ? " skipped" : ""}`}
                           >
-                            {st.label}
+                            {isCleanSkipped ? "3. AI 分段整理（未执行）" : st.label}
                           </span>
                         );
                       })}
@@ -1441,6 +1642,150 @@ export function App() {
               })
             )}
           </div>
+        </main>
+        {renderFab()}
+      </div>
+    );
+  }
+
+  if (showUploadMdModal) {
+    return (
+      <div className="shell">
+        <main className="content">
+          <div className="compact-back-row">
+            <button
+              type="button"
+              className="back-inline"
+              onClick={() => setShowUploadMdModal(false)}
+            >
+              ← 返回
+            </button>
+            <h1 className="inline-page-title">上传 Markdown 文档</h1>
+          </div>
+
+          <div className="lm-page-card" style={{ gap: "12px", marginBottom: "16px" }}>
+            <div
+              className={`md-upload-dropzone${uploadMdDragging ? " dragging" : ""}`}
+              onClick={() => uploadMdInputRef.current?.click()}
+              onDragOver={(e) => {
+                e.preventDefault();
+                setUploadMdDragging(true);
+              }}
+              onDragLeave={() => setUploadMdDragging(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setUploadMdDragging(false);
+                if (e.dataTransfer.files?.length) {
+                  void uploadMarkdownFiles(e.dataTransfer.files);
+                }
+              }}
+            >
+              <input
+                ref={uploadMdInputRef}
+                type="file"
+                accept=".md,.markdown,text/markdown,text/plain"
+                multiple
+                style={{ display: "none" }}
+                onChange={(e) => {
+                  if (e.target.files?.length) {
+                    void uploadMarkdownFiles(e.target.files);
+                    e.target.value = "";
+                  }
+                }}
+              />
+              <strong>点击选择或拖拽 `.md` 文件到此处上传</strong>
+              <p className="muted small" style={{ margin: "6px 0 0" }}>
+                支持一次选择多个文件，自动解析 YAML frontmatter 中的标题、分类和标签。
+              </p>
+            </div>
+
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}>
+              <label className="muted small" style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                文档类型
+                <select
+                  className="btn"
+                  value={uploadMdOrigin}
+                  onChange={(e) =>
+                    setUploadMdOrigin(e.target.value === "ai_generated" ? "ai_generated" : "handwritten")
+                  }
+                >
+                  <option value="handwritten">手写稿</option>
+                  <option value="ai_generated">AI 稿</option>
+                </select>
+              </label>
+              <input
+                className="search-input"
+                style={{ flex: "1 1 120px" }}
+                type="text"
+                placeholder="分类（默认：未分类）"
+                value={uploadMdCategory}
+                onChange={(e) => setUploadMdCategory(e.target.value)}
+              />
+              <input
+                className="search-input"
+                style={{ flex: "1 1 160px" }}
+                type="text"
+                placeholder="附加标签（逗号分隔，可选）"
+                value={uploadMdTags}
+                onChange={(e) => setUploadMdTags(e.target.value)}
+              />
+            </div>
+
+            <form onSubmit={(e) => void handleSubmitPastedMarkdown(e)} style={{ display: "grid", gap: "8px" }}>
+              <input
+                className="search-input"
+                type="text"
+                placeholder="或直接粘贴：文档标题（留空则自动从正文一级标题提取）"
+                value={uploadMdTitle}
+                onChange={(e) => setUploadMdTitle(e.target.value)}
+              />
+              <textarea
+                className="podcast-batch-textarea"
+                rows={8}
+                placeholder="在此粘贴 Markdown 正文…"
+                value={uploadMdBody}
+                onChange={(e) => setUploadMdBody(e.target.value)}
+              />
+              <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                <button
+                  type="submit"
+                  className="lm-reader-btn primary"
+                  disabled={uploadMdBusy || !uploadMdBody.trim()}
+                >
+                  {uploadMdBusy ? "上传中…" : "上传并入库"}
+                </button>
+              </div>
+            </form>
+            {uploadMdError && <p className="error" style={{ margin: 0 }}>{uploadMdError}</p>}
+          </div>
+
+          {uploadMdResults.length > 0 && (
+            <div className="page-list">
+              {uploadMdResults.map((item, idx) => (
+                <article key={`${item.pageId}-${idx}`} className="lm-page-card" style={{ gap: "8px" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
+                    <strong>{item.title}</strong>
+                    <span className="lm-source-pill">
+                      {item.status === "created" ? "已新建" : item.status === "updated" ? "已更新" : "无变化"}
+                    </span>
+                  </div>
+                  <div className="muted small">{item.sourcePath}</div>
+                  <div>
+                    <button
+                      type="button"
+                      className="lm-reader-btn primary"
+                      onClick={() => {
+                        setShowUploadMdModal(false);
+                        openDocument(item.pageId, true);
+                      }}
+                    >
+                      立即全屏阅读与标注
+                    </button>
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
         </main>
         {renderFab()}
       </div>
@@ -1569,13 +1914,18 @@ export function App() {
   }
 
   if (selectedId) {
+    const hasReaderMarkdown = Boolean(
+      (detailMeta?.markdownBody && detailMeta.markdownBody.trim()) ||
+        detailMeta?.data?.article?.markdown,
+    );
     const isFullscreenDoc =
       !shareMode &&
       detailMeta &&
       (forceReaderMode ||
         detailMeta.sourceType === "markdown_doc" ||
         detailMeta.sourceType === "podcast_transcript" ||
-        detailMeta.sourceType === "video_transcript");
+        detailMeta.sourceType === "video_transcript" ||
+        hasReaderMarkdown);
 
     if (isFullscreenDoc && detailMeta) {
       return (
@@ -1584,6 +1934,12 @@ export function App() {
             detail={detailMeta}
             onBack={closeDocument}
             onImageClick={setLightboxSrc}
+            onDocUpdated={() => {
+              void webApi.getPage(detailMeta.pageId).then((res) => {
+                setDetail(res.data);
+                setDetailMeta(res);
+              });
+            }}
           />
           {lightboxSrc && (
             <div className="lightbox" onClick={() => setLightboxSrc(null)} role="dialog" aria-label="图片预览">
@@ -1662,6 +2018,15 @@ export function App() {
                     ))}
                   </div>
                   {detail.rating !== undefined && <RatingDotsView rating={detail.rating} />}
+                </div>
+                <div className="reader-stage-row">
+                  <StageChevron
+                    stage={
+                      detailMeta?.contentStage ??
+                      inferPageContentStage(detail, { markdownBody: detailMeta?.markdownBody })
+                    }
+                    variant="expanded"
+                  />
                 </div>
               </header>
 
@@ -1794,6 +2159,108 @@ export function App() {
                               {m.note}
                             </div>
                           )}
+                          {!shareMode && (() => {
+                            const linked = detailThreads.find((t) => t.annotationId === m.id);
+                            if (!linked) {
+                              return (
+                                <div className="mark-thread-panel">
+                                  <div>
+                                    <button
+                                      type="button"
+                                      className="lm-composer-ai-btn"
+                                      disabled={detailThreadBusyId === m.id}
+                                      onClick={() =>
+                                        void handleDetailPromoteMark(detail.id, {
+                                          id: m.id,
+                                          text: m.text,
+                                          note: m.note,
+                                          color: m.color,
+                                        })
+                                      }
+                                    >
+                                      {detailThreadBusyId === m.id ? "提交中…" : "待处理"}
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            }
+                            const statusText =
+                              linked.status === "open"
+                                ? "待 AI 回复"
+                                : linked.status === "pending_review"
+                                  ? "待我验收"
+                                  : linked.status === "resolved"
+                                    ? "已解决"
+                                    : "笔记";
+                            return (
+                              <div className="mark-thread-panel">
+                                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
+                                  <span className={`lm-thread-status status-${linked.status}`}>{statusText}</span>
+                                  <span className="muted small">{linked.replies.length} 条回复</span>
+                                </div>
+                                {linked.replies.length > 0 && (
+                                  <div className="lm-thread-replies">
+                                    {linked.replies.map((r) => (
+                                      <div key={r.id} className={`lm-reply-item role-${r.role}`}>
+                                        <div className="lm-reply-meta">
+                                          <strong>{r.role === "assistant" ? "AI 解答" : "继续追问"}</strong>
+                                          {r.modelName && <span className="lm-reply-model">{r.modelName}</span>}
+                                        </div>
+                                        <div className="lm-reply-md">
+                                          <ArticleMarkdown markdown={r.bodyMarkdown} compact />
+                                        </div>
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+                                <div className="lm-thread-followup">
+                                  <textarea
+                                    rows={2}
+                                    placeholder="继续追问（Cmd/Ctrl+Enter 发送）…"
+                                    value={detailFollowUps[linked.id] || ""}
+                                    onChange={(e) =>
+                                      setDetailFollowUps((prev) => ({ ...prev, [linked.id]: e.target.value }))
+                                    }
+                                    onKeyDown={(e) => {
+                                      if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                                        e.preventDefault();
+                                        void handleDetailFollowUp(linked.id);
+                                      }
+                                    }}
+                                  />
+                                  <div className="lm-thread-actions">
+                                    <button
+                                      type="button"
+                                      className="lm-reader-btn primary"
+                                      disabled={detailThreadBusyId === linked.id || !(detailFollowUps[linked.id] || "").trim()}
+                                      onClick={() => void handleDetailFollowUp(linked.id)}
+                                    >
+                                      发送追问
+                                    </button>
+                                    {linked.status !== "resolved" ? (
+                                      <button
+                                        type="button"
+                                        className="lm-reader-btn success"
+                                        disabled={detailThreadBusyId === linked.id}
+                                        onClick={() => void handleDetailPatchThread(linked.id, "resolved")}
+                                      >
+                                        确认验收
+                                      </button>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        className="lm-reader-btn"
+                                        disabled={detailThreadBusyId === linked.id}
+                                        onClick={() => void handleDetailPatchThread(linked.id, "open")}
+                                      >
+                                        重新待处理
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          })()}
                         </div>
                       );
                     })}
@@ -1878,7 +2345,8 @@ export function App() {
                 ["web", "网页"],
                 ["video_transcript", "视频"],
                 ["podcast_transcript", "播客"],
-                ["markdown_ai", "本地 AI 稿"],
+                ["markdown_doc", "文档"],
+                ["markdown_ai", "AI 稿"],
                 ["markdown_handwritten", "手写稿"],
               ] as const
             ).map(([val, label]) => (
@@ -1917,19 +2385,35 @@ export function App() {
         </div>
         <div className="list-status">
           <span className="muted small">
-            {loadingList && pages.length === 0 ? "正在加载..." : `${total} 篇内容`}
+            {loadingList && pages.length === 0 ? "正在加载..." : `${total} 篇内容`} · Web v{WEB_VERSION}
           </span>
           <div className="list-active-filters">
-            <button
-              type="button"
-              className="lm-text-action"
-              onClick={() => {
-                setShowPodcastModal(true);
-                setPodcastError("");
-              }}
-            >
-              + 导入播客
-            </button>
+            {sourceFilter === "podcast_transcript" && (
+              <button
+                type="button"
+                className="lm-text-action"
+                onClick={() => {
+                  setShowPodcastModal(true);
+                  setPodcastError("");
+                }}
+              >
+                + 导入播客
+              </button>
+            )}
+            {(sourceFilter === "markdown_doc" ||
+              sourceFilter === "markdown_ai" ||
+              sourceFilter === "markdown_handwritten") && (
+              <button
+                type="button"
+                className="lm-text-action"
+                onClick={() => {
+                  setShowUploadMdModal(true);
+                  setUploadMdError("");
+                }}
+              >
+                + 上传文档
+              </button>
+            )}
             <button
               type="button"
               className="lm-text-action"
@@ -1966,30 +2450,32 @@ export function App() {
             const annCount = p.annotationCount ?? 0;
             const vidCount = p.videoMarkCount ?? 0;
             const noteCount = p.noteCount ?? 0;
-            const openThreads = p.openThreadCount ?? 0;
-            const reviewThreads = p.pendingReviewThreadCount ?? 0;
-            const hasStats = annCount > 0 || vidCount > 0 || openThreads > 0 || reviewThreads > 0;
-            const sourceTag =
-              p.sourceType === "markdown_doc"
-                ? p.docOrigin === "handwritten"
-                  ? "手写稿"
-                  : "AI 稿"
-                : p.sourceType === "podcast_transcript"
-                  ? "播客"
-                  : p.sourceType === "video_transcript"
-                    ? "视频"
-                    : "";
+            const qaBadge = formatThreadStatsBadge({
+              open: p.openThreadCount ?? 0,
+              pendingReview: p.pendingReviewThreadCount ?? 0,
+              resolved: p.resolvedThreadCount ?? 0,
+              totalReplies: p.totalThreadReplyCount ?? 0,
+            });
+            const hasStats = annCount > 0 || vidCount > 0 || Boolean(qaBadge);
+            const cardRawDate = p.createdAt || p.updatedAt;
+            const cardDateObj = cardRawDate ? new Date(cardRawDate) : null;
+            const cardDateShort =
+              cardDateObj && !Number.isNaN(cardDateObj.getTime())
+                ? cardDateObj.getFullYear() === new Date().getFullYear()
+                  ? `${String(cardDateObj.getMonth() + 1).padStart(2, "0")}-${String(cardDateObj.getDate()).padStart(2, "0")}`
+                  : `${cardDateObj.getFullYear()}-${String(cardDateObj.getMonth() + 1).padStart(2, "0")}-${String(cardDateObj.getDate()).padStart(2, "0")}`
+                : formatDate(cardRawDate);
             return (
               <article
                 key={p.pageId}
                 className="lm-page-card"
                 role="button"
                 tabIndex={0}
-                onClick={() => openDocument(p.pageId, Boolean(p.sourceType && p.sourceType !== "web"))}
+                onClick={() => openDocument(p.pageId, Boolean((p.sourceType && p.sourceType !== "web") || p.hasArticle))}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" || e.key === " ") {
                     e.preventDefault();
-                    openDocument(p.pageId, Boolean(p.sourceType && p.sourceType !== "web"));
+                    openDocument(p.pageId, Boolean((p.sourceType && p.sourceType !== "web") || p.hasArticle));
                   }
                 }}
               >
@@ -1997,7 +2483,7 @@ export function App() {
                 <div className="lm-card-head">
                   <SiteBadge url={p.url} favicon={p.favicon} />
                   <h2 className="lm-card-title">{p.title || "未命名网页"}</h2>
-                  {sourceTag && <span className="lm-source-pill">{sourceTag}</span>}
+                  <MediaBadge page={{ url: p.url, sourceType: p.sourceType, docOrigin: p.docOrigin }} />
                 </div>
 
                 <div className="lm-card-meta">
@@ -2047,21 +2533,36 @@ export function App() {
                           <span>批注</span>
                         </span>
                       )}
-                      {openThreads > 0 && (
-                        <span className="stat-warm">
-                          <strong>{openThreads}</strong>
-                          <span>待 AI 答</span>
-                        </span>
-                      )}
-                      {reviewThreads > 0 && (
-                        <span className="stat-mint">
-                          <strong>{reviewThreads}</strong>
-                          <span>待验收</span>
+                      {qaBadge && (
+                        <span
+                          className={
+                            qaBadge.hasReview
+                              ? "stat-qa-review"
+                              : qaBadge.hasPending
+                                ? "stat-qa-pending"
+                                : "stat-qa-done"
+                          }
+                          title={qaBadge.title}
+                        >
+                          <strong>{qaBadge.text}</strong>
+                          <span>{qaBadge.label}</span>
                         </span>
                       )}
                     </div>
                   )}
-                  <time className="lm-card-date">{formatDate(p.createdAt || p.updatedAt)}</time>
+                  <div className="lm-card-footer-right">
+                    <StageChevron
+                      stage={(p.contentStage ?? (p.hasArticle ? 3 : 1)) as ContentStage}
+                      variant="compact"
+                    />
+                    <time
+                      className="lm-card-date"
+                      dateTime={cardRawDate}
+                      title={cardDateObj && !Number.isNaN(cardDateObj.getTime()) ? `创建时间：${cardDateObj.toLocaleString("zh-CN")}` : undefined}
+                    >
+                      {cardDateShort}
+                    </time>
+                  </div>
                 </div>
               </article>
             );

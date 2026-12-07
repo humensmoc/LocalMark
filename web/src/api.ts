@@ -1,4 +1,4 @@
-import type { MarkAnchor, Page, Taxonomy, VideoCueRef } from "../../src/model";
+import type { ContentStage, MarkAnchor, Page, Taxonomy, VideoCueRef } from "../../src/model";
 
 export type UserInfo = {
   id: number;
@@ -28,9 +28,11 @@ export type PageSummary = {
   videoMarkCount?: number;
   noteCount?: number;
   hasArticle?: boolean;
+  contentStage?: ContentStage;
   openThreadCount?: number;
   pendingReviewThreadCount?: number;
   resolvedThreadCount?: number;
+  totalThreadReplyCount?: number;
   revision: number;
   syncSeq: number;
   createdAt: number;
@@ -65,6 +67,7 @@ export type PageDetailResponse = {
   sourcePath?: string;
   contentSha256?: string;
   markdownBody?: string;
+  contentStage?: ContentStage;
   data: Page;
   revision: number;
   syncSeq: number;
@@ -145,6 +148,59 @@ export type PodcastJobStatus = {
 export type PodcastConfigSummary = {
   hasDeepseekKey: boolean;
   asrProvider: string;
+};
+
+export type DocVersionSummary = {
+  id: string;
+  pageId: string;
+  versionNo: number;
+  parentVersionId: string;
+  stage: string;
+  stepLabel: string;
+  instruction: string;
+  contentSha256: string;
+  charCount: number;
+  annotationsCount: number;
+  createdAt: number;
+  isCurrent: boolean;
+};
+
+export type DocVersionDetail = DocVersionSummary & {
+  markdownBody: string;
+  annotationsSnapshot: {
+    id: string;
+    kind?: string;
+    quote: string;
+    heading?: string;
+    color?: string;
+    status?: string;
+  }[];
+};
+
+export type DocVersionsResponse = {
+  pageId: string;
+  currentVersionId: string;
+  versions: DocVersionSummary[];
+};
+
+export type DocCleanJob = {
+  jobId: string;
+  pageId: string;
+  sourceVersionId: string;
+  targetVersionId: string;
+  status: "queued" | "running" | "done" | "error";
+  phase: "queued" | "cleaning" | "migrating_marks" | "verifying" | "saving" | "done" | "error";
+  stage: string;
+  instruction: string;
+  doneChunks: number;
+  totalChunks: number;
+  marksTotal: number;
+  marksMatched: number;
+  retryCount: number;
+  warning: string;
+  error: string;
+  createdAt: number;
+  updatedAt: number;
 };
 
 export type TaxonomyResponse = {
@@ -325,6 +381,25 @@ export const webApi = {
     apiJson<{ ok: boolean; id: string }>(`/api/v1/threads/${encodeURIComponent(threadId)}`, {
       method: "DELETE",
     }),
+  upsertMarkdownDoc: (payload: {
+    source_path: string;
+    title?: string;
+    markdown_body: string;
+    tags?: string[];
+    category?: string;
+    doc_origin?: string;
+    force?: boolean;
+  }) =>
+    apiJson<{
+      status: "created" | "updated" | "unchanged";
+      pageId: string;
+      sourcePath: string;
+      contentSha256: string;
+      revision: number;
+    }>("/api/v1/docs/markdown", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
   listTokens: () => apiJson<{ tokens: ApiTokenItem[] }>("/api/me/tokens"),
   createToken: (name: string, expiresInDays?: number | null) =>
     apiJson<ApiTokenItem & { token: string }>("/api/me/tokens", {
@@ -367,6 +442,29 @@ export const webApi = {
     }),
   getPodcastJob: (jobId: string) =>
     apiJson<PodcastJobStatus>(`/api/v1/podcasts/jobs/${encodeURIComponent(jobId)}`),
+  listDocVersions: (pageId: string) =>
+    apiJson<DocVersionsResponse>(`/api/v1/docs/${encodeURIComponent(pageId)}/versions`),
+  getDocVersion: (pageId: string, versionId: string) =>
+    apiJson<DocVersionDetail>(
+      `/api/v1/docs/${encodeURIComponent(pageId)}/versions/${encodeURIComponent(versionId)}`,
+    ),
+  activateDocVersion: (pageId: string, versionId: string) =>
+    apiJson<DocVersionsResponse>(
+      `/api/v1/docs/${encodeURIComponent(pageId)}/versions/${encodeURIComponent(versionId)}/activate`,
+      { method: "POST" },
+    ),
+  startDocClean: (
+    pageId: string,
+    payload: { instruction?: string; baseVersionId?: string },
+  ) =>
+    apiJson<DocCleanJob>(`/api/v1/docs/${encodeURIComponent(pageId)}/clean`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  listDocCleanJobs: (pageId: string) =>
+    apiJson<{ items: DocCleanJob[] }>(`/api/v1/docs/${encodeURIComponent(pageId)}/clean-jobs`),
+  getDocCleanJob: (jobId: string) =>
+    apiJson<DocCleanJob>(`/api/v1/docs/clean-jobs/${encodeURIComponent(jobId)}`),
   createShare: (payload: {
     pageId: string;
     annotationIds?: string[];
