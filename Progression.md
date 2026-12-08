@@ -4,13 +4,53 @@
 
 ## 阅读说明
 
-- 当前核对版本：**0.4.6**。package、lock 顶层/根包及 public/dist manifest 一致，构建版本为 0.4.6。重新加载扩展并刷新网页后应核对侧栏底部版本 0.4.6；本地验证不代表用户当前页面已更新。
+- 当前核对版本：**0.4.8**。package、lock 顶层/根包及 public/dist manifest 一致，构建版本为 0.4.8。重新加载扩展并刷新网页后应核对侧栏底部版本 0.4.8；本地验证不代表用户当前页面已更新。
 - 早期使用 `1.0.0`—`1.0.10`，2026-09-17 明确尚未正式发布，纠正为 `0.1.10`，之后使用 `0.x.y`。以下保留真实旧编号，按演进时间倒序，而非按主版本数值排序。
 - 历史依据为 Codex 对话、当前仓库 Git 历史及 [TESTING.md](TESTING.md)。下文“历史验证”仅转述当时记录，本次建档没有重新运行产品测试。对话来源编号见文末。
 - `0.2.9`、`0.2.18` 是可确认的中间构建；`0.2.19` 已交付卡片调整，但翻译功能最终以 `0.2.21` 整合交付。不能把版本递增次数等同于独立发布次数。
 - 每版写明实际改动、验证和限制。无插件功能改动的讨论、文档调整与排查，在当前版本的“会话补充”中按回合追加；待办不计作已实现功能。
 
 ## 0.4 系列：全媒介闭环与文档版本化
+
+### 0.4.8 · 2026-12-09 · 视频全屏快捷打标（Alt+B / Option+B）与全屏轻提示
+
+- 原因：用户希望在浏览器端观看哔哩哔哩、YouTube、GDC Vault 视频（尤其是全屏模式）时，能够通过跨 Windows/Mac 且不冲突的快捷键一键在当前时间轨道打标（与右侧视频面板点击书签按钮添加关键帧等价），并在确认采用方案 A 后落地试用。
+- 新增与改动：
+  - **扩展快捷键注册（`public/manifest.json`）**：在 `commands` 下新增 `video-keyframe`（`default: "Alt+B"`，`mac: "Alt+B"` 即 `Option+B`），与现有 `Ctrl+B`/`Command+B` 开关侧栏成对，且支持用户在 `chrome://extensions/shortcuts` 自由改键。
+  - **后台命令转发（`src/background.ts`）**：新增 `chrome.commands.onCommand` 监听，收到 `video-keyframe` 时向当前活动标签页发送 `{ type: "video-quick-keyframe" }`，在全屏与 GDC Vault iframe 播放器聚焦场景下均可稳定触发。
+  - **视频页快速打标与全屏轻提示（`src/VideoTranscript.tsx`）**：
+    - 在现有 `chrome.runtime.onMessage` 监听中接收 `video-quick-keyframe`，通过 `quickSaveRef` 调用 `quickSave("keyframe", { fromShortcut: true })`，复用原有关键帧保存逻辑（支持 B 站、YouTube、GDC Vault）。
+    - 新增 `resolveToastContainer` 与 `showVideoShortcutToast`：快捷键触发成功/失败后，在右上角展示 1.8 秒自动消失的浮层提示（如「已添加关键帧 · 12:34」）；全屏时自动挂载到 `document.fullscreenElement`（若为 `iframe`/`video` 则回退至 `document.body`），避免被全屏视频层遮挡。
+    - 书签图标按钮补充 `aria-keyshortcuts="Alt+B"` 与提示文案「关键帧（Alt+B / Option+B）」。
+  - **测试（`tests/video-shortcut-toast.test.ts`）**：新增 4 项单测，覆盖 `manifest.json` 命令定义、全屏容器挂载、`iframe`/`video` 回退 `document.body`、重复触发覆盖与自动消失。
+- 从 `0.4.7` 递增至 `0.4.8`，同步 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json`，重建 `dist`。
+- 验证：`npm run build`（含 `tsc --noEmit`）通过，`dist/manifest.json` 为 `0.4.8`；Vitest **40 个文件、334 项全部通过**。
+- 未验证：用户重新加载扩展 `0.4.8` 并刷新 B 站 / YouTube / GDC Vault 页面后，全屏模式下按 `Option+B`（Mac）/ `Alt+B`（Win）的实际触发与 Toast 显示待现场确认；GDC Vault 若处于跨源 iframe 内部全屏，快捷键可正常保存关键帧，但顶层 DOM Toast 无法覆盖跨源全屏 iframe 画面。
+
+#### 会话补充
+
+- 2026-12-09 · `server-audio-backup-check`：按用户提问只读排查服务端音频上传与备份现状。核实源码（`server/app/services/asr.py`、`server/app/services/podcast.py`、`server/app/services/media.py`、`server/scripts/backup.py`）确认：服务端对所有上传或下载的音频均写入 `/tmp/localmark-asr*` 临时目录，识别结束（成功或失败）即在 `finally` 中删除；`media/` 仅存图片，每日定时备份仅覆盖 `localmark.sqlite3` 与 `media/`，设计上不保留也不备份音频文件。实查 `liserverlite` 确认 `/opt/apps/localmark-data` 与 `backups/` 中无音频备份；`/tmp/` 下除 12-09 01:48 的 `localmark-asr-upload-sux4o3c_`（305 MB，疑似进行中任务）外，尚有 3 个 12-07/12-08 因服务中断残留的 `localmark-asr-*` 目录（合计约 663 MB）。核对 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json`、`dist/manifest.json` 均为 `0.4.8`，无插件功能改动，未重建 `dist`。
+- 2026-12-09 · `server-audio-playback-feasibility`：用户进一步询问能否在服务端直接播放音频并在网页阅读器中按时间戳跳转。实查 `liserverlite` 磁盘剩余 7.2 GB（49G 已用 40G / 85%），核对 `web/src/ArticleMarkdown.tsx` 与 `DocumentReader.tsx` 现状后给出可行性评估：技术上可行（后端提供带 Cookie 鉴权且支持 HTTP `Range` 的音频流接口 + `ffmpeg` 压制低码率人声如 32 kbps AAC/Opus，前端吸底 `<audio>` 播放器联动章节/逐字稿/关键帧时间戳跳转）；核心约束在于服务器剩余空间有限，建议播客优先复用公开直链、仅对 B 站等带签名过期音频落盘压缩，并独立于 `backups/` 存储且设置容量上限或迁移对象存储。本轮为纯讨论，未实施，无插件功能改动，未重建 `dist`。
+- 2026-12-09 · `split-commit-0.4.7-0.4.8-and-push`：按用户要求将未提交的 0.4.7–0.4.8 改动按功能拆分为 4 个提交并推送至 `origin/master`：`405cda5`（B 站充电/付费视频浏览器端鉴权拉流与分片上传 ASR）、`c80cf10`（视频全屏快捷打标 Alt+B/Option+B 与全屏轻提示）、`5955fbc`（升级至 v0.4.8 并重建扩展构建产物）及本条 `Progression.md` 文档提交。核对 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json`、`dist/manifest.json` 均为 `0.4.8`，本轮无插件功能改动，未重建 `dist`。
+
+### 0.4.7 · 2026-12-09 · B 站充电/付费视频支持浏览器端带鉴权拉取音频并分片上传至服务端 ASR
+
+- 原因：对于 B 站充电专属且无原生/AI 字幕轨的视频（如 `BV1RDazzYEP9`），服务端匿名调用 `playurl` 会被降级为免费试看片段（前 10 分钟），导致语音识别只能产出前约 9 分钟字幕。用户确认采用「浏览器端带鉴权拉取完整音频再提交给服务端 ASR」方案，不向服务器传输或保存 B 站 Cookie。
+- 新增与改动：
+  - **服务端分片上传与试看拦截（`server/app/services/asr.py`、`server/app/routes/asr.py`）**：
+    - 抽离 `_transcribe_audio_file` 复用 ffmpeg 转码与 SenseVoice 识别管线；新增 `POST /api/asr/uploads`、`PUT /api/asr/uploads/{upload_id}/chunks/{index}`、`POST /api/asr/uploads/{upload_id}/commit`（单分片上限 1 MiB，安全低于线上 nginx 默认 `client_max_body_size 1m`），支持用户隔离、缺片校验、合并识别与临时目录自动清理。
+    - `_download_bilibili_audio_direct` 增加试看流检测：若匿名 `playurl` 无 `dash` 且 `durl[0]` 时长不足总时长的 85%，直接报错提示改用浏览器端拉流，不再静默只转写试看片段。
+  - **扩展端捕获已鉴权音频流与分片上传（`src/video-native.ts`、`src/video-transcript.ts`、`src/video-audio-upload.ts`、`src/background.ts`、`src/VideoTranscript.tsx`、`src/VideoWorkbench.tsx`）**：
+    - `video-native.ts` 在 `MAIN` 世界补充旁路捕获 `api.bilibili.com/x/player/(wbi/)?playurl` 的 `dash.audio` 元数据；`video-transcript.ts` 新增 `readBilibiliAudioInfo` 与 `bilibiliAudioInfoRequest`（并兜底读取 `window.__playinfo__`），按最低码率排序选出音频流及备用线路，并识别 `is_upower_exclusive / pay / ugc_pay / arc_pay` 付费标记。
+    - 新增 `src/video-audio-upload.ts`：在 B 站页面内以 512 KiB 分片流式拉取并上传音频到服务端，实时汇报下载与上传进度，支持单分片失败重试；接入视频页内浮层（`VideoTranscript.tsx`）与侧栏工作台（`VideoWorkbench.tsx`），并将 ASR 轮询上限从 10 分钟延长至 25 分钟以覆盖 2 小时以上长视频。
+  - **测试（`server/tests/test_asr.py`、`tests/bilibili-audio-info.test.ts`）**：新增服务端分片上传/缺片校验/用户隔离单测与前端 `readBilibiliAudioInfo` 捕获及 `__playinfo__` 兜底单测。
+- 从 `0.4.6` 递增至 `0.4.7`，同步 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json`，重建 `dist`。
+- 验证：服务端 `pytest` **27/27 通过**；`npm run build`（含 `tsc --noEmit`）通过，`dist/manifest.json` 为 `0.4.7`；Vitest **39 个文件、330 项全部通过**；已将 `server/app/` 同步至 `liserverlite:/opt/apps/localmark/app/` 并重启 `localmark-api.service`，服务 `active`，`https://localmark.humensmoc.com/api/health` 返回 `{"ok":true,"service":"localmark-api"}`，`POST /api/asr/uploads` 返回 `401`（路由已生效并受鉴权保护）。
+- 未验证：用户重新加载扩展 `0.4.7`、刷新 B 站充电视频页 `BV1RDazzYEP9` 后，浏览器端拉取完整音频并完成 132 分钟全量语音识别的现场实测待确认。
+
+#### 会话补充
+
+- 2026-12-09 · `video-clean-draft-versioning-gap-check`：同步核查用户提出的第二个问题（同一视频多次生成整理稿是否会覆盖、缺少类似博客文档的状态管理与备份）。核实源码确认：`VideoTranscript.tsx` 每次重洗传 `force: true`，完成后 `background.ts` 直接用单键 `video:draft:${videoKey}` 原地覆盖 IndexedDB 草稿，上传云端时也直接覆盖 `page.article`，不写入 `document_versions` 表，扩展端无历史版本切换/回退入口。已向用户说明现状并给出接入服务端 `document_versions` + 扩展端版本管理 UI 的方案建议，状态为待确认、未实施。
 
 ### 0.4.6 · 2026-12-08 · 网页阅读器：划词弹出的标注面板支持点击外部收起
 
@@ -35,6 +75,8 @@
 - 2026-12-08 · `master-plan-gap-check-and-log-backfill`：应用户要求审视《LocalMark 架构重构、代码瘦身与开源拆分总方案.md》在数据结构、各端技术栈与部署三块仍未拍板的细节（如统一标注是否彻底出 JSON 落独立表、视频标注是否并表、文档清洗重定位、双端冲突合并、共享层与契约生成、视频抓取登录态边界、拆仓后部署与库回滚边界等）；核实 `.agents/skills/agent-logger` 已在 Mac 端正常接入（`log_root` 解析到 Vault `对话日志`），并补录今天 19:00 后本机 LocalMark 缺失的两段会话日志（`b592e05c` 与本会话前两轮）及本轮日志。本轮无插件功能改动，未改源码或重建 `dist`（当前版本 `0.4.6`）。
 - 2026-12-08 · `append-open-decisions-to-master-plan`：按用户要求，将数据结构（4 项）、各端技术栈与边界（3 项）、部署与回滚（3 项）共 10 项待拍板细节作为第七章「待拍板清单」补入 Vault《LocalMark 架构重构、代码瘦身与开源拆分总方案.md》，待后续逐项确认。本轮无插件功能改动，未改源码或重建 `dist`（当前版本 `0.4.6`）。
 - 2026-12-08 · `master-plan-lineage-table-fix`：用户指出总方案顶部历史脉络未清晰体现本次变动；检查发现此前仅在原行末尾原地改字且缺少「变动日期」列。已将表格规范为「文档演进与来源脉络」，补齐「变动日期」列，并将 21:18 新增第七章待拍板清单拆为独立演进记录行。本轮无插件功能改动，未改源码或重建 `dist`（当前版本 `0.4.6`）。
+- 2026-12-09 · `bilibili-upower-subtitle-diff-check`：按用户提问只读排查两个 B 站充电专属视频字幕识别差异（`BV1RDazzYEP9` 仅识别前约 9 分钟 vs `BV1ZZyZz9ET9` 可识别完整字幕）。核对 B 站接口与源码（`src/video-transcript.ts`、`server/app/services/asr.py`）确认：两者均为充电专属可试看视频（`is_upower_exclusive=True`、`is_upower_preview=True`），但 `BV1ZZyZz9ET9` 在 `player/v2` 返回 `need_login_subtitle=True`，存在 B 站原生/AI 字幕轨，扩展在用户已登录充电的浏览器中直接拦截读取完整 203 分钟字幕；`BV1RDazzYEP9` 返回 `need_login_subtitle=False`，无 B 站字幕轨，只能走后端 ASR，`server/app/services/asr.py` 的 `_download_bilibili_audio_direct` 匿名调用 `playurl` 无登录 Cookie，被 B 站降级为免费试看流 `durl[0]`（时长 600.4 秒 / 约 10 分钟），导致识别结果止步于前 9 分多钟。核对 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json`、`dist/manifest.json` 均为 `0.4.6`，无插件功能改动，未改源码或重建 `dist`。
+- 2026-12-09 · `video-fullscreen-bookmark-shortcut-options`：用户咨询在浏览器观看 B 站、YouTube、GDC Vault 视频（尤其是全屏模式）时，Windows/Mac 通用的视频时间轴快捷打标键位选型。核对 `public/manifest.json` 现有快捷键（`_execute_action` 已占 `Ctrl+B` / `Command+B`）及 `src/video-keyboard-guard.ts` 后，结合 Chrome/Edge 与 macOS/Windows 系统键位冲突情况，给出两键方案（`Alt+B`/`Option+B` 或 `Alt+M`/`Option+M`）与三键 `Ctrl/Cmd+Shift` 方案（`Ctrl/Cmd+Shift+Y`、`Ctrl/Cmd+Shift+H`、`Ctrl/Cmd+Shift+K`），并说明通过 `manifest.json` `commands` 注册以兼容全屏/iframe 及在 `document.fullscreenElement` 内展示轻提示的建议；尚未实施（待用户选定键位）。核对 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json`、`dist/manifest.json` 均为 `0.4.6`，无插件功能改动，未改源码或重建 `dist`。
 
 ### 0.4.5 · 2026-12-08 · 顶部栏鼠标靠近才显示；网页标注的「批注」数量并入卡片
 
