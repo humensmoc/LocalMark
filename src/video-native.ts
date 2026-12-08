@@ -25,6 +25,11 @@ export function observeNativeSubtitles() {
       )
         return "bili-player";
       if (
+        u.hostname === "api.bilibili.com" &&
+        /^\/x\/player\/(?:wbi\/)?playurl$/.test(u.pathname)
+      )
+        return "bili-playurl";
+      if (
         (u.hostname.endsWith(".hdslb.com") ||
           u.hostname.endsWith(".bilibili.com")) &&
         /subtitle/i.test(u.pathname)
@@ -77,6 +82,27 @@ export function observeNativeSubtitles() {
               need_login_subtitle: data.data.need_login_subtitle,
             },
           }
+        : type === "bili-playurl"
+          ? {
+              code: data.code,
+              data: data.data && {
+                timelength: data.data.timelength,
+                dash: data.data.dash && {
+                  duration: data.data.dash.duration,
+                  audio: Array.isArray(data.data.dash.audio)
+                    ? data.data.dash.audio.map((a: any) => ({
+                        id: a.id,
+                        bandwidth: a.bandwidth,
+                        mimeType: a.mimeType || a.mime_type || "",
+                        baseUrl: a.baseUrl || a.base_url || "",
+                        backupUrl: Array.isArray(a.backupUrl || a.backup_url)
+                          ? (a.backupUrl || a.backup_url)
+                          : [],
+                      }))
+                    : [],
+                },
+              },
+            }
         : type === "bili-file"
           ? { body: data.body }
           : data;
@@ -104,7 +130,7 @@ export function observeNativeSubtitles() {
     });
     state.records.sort((a: any, b: any) => a.order - b.order);
     state.records = state.records.slice(-24);
-    if (type !== "youtube-player" && (!unchanged || selectionChanged)) notify();
+    if (type !== "youtube-player" && type !== "bili-playurl" && (!unchanged || selectionChanged)) notify();
   }
   let order = 0;
   const originalFetch = window.fetch;

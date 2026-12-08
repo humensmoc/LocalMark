@@ -24,6 +24,23 @@ SENSEVOICE_DIR_NAME = "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17"
 VAD_FILE_NAME = "silero_vad.onnx"
 
 
+MAX_UPLOAD_CHUNK_BYTES = 1024 * 1024  # 1 MiB per chunk (safe under default nginx 1m)
+MAX_UPLOAD_CHUNKS = 600  # up to ~300 MiB at 512 KiB/chunk
+
+
+@dataclass
+class AsrUploadSession:
+    upload_id: str
+    user_id: str
+    video_key: str
+    filename: str
+    total_chunks: int
+    tmpdir: Path
+    received: set[int] = field(default_factory=set)
+    created_at: float = field(default_factory=time.time)
+    updated_at: float = field(default_factory=time.time)
+
+
 @dataclass
 class AsrJob:
     job_id: str
@@ -36,6 +53,8 @@ class AsrJob:
     engine: str = "SenseVoice-Small (int8)"
     duration_sec: float = 0.0
     error: str = ""
+    local_audio_path: Path | None = None
+    local_tmpdir: Path | None = None
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
 
@@ -81,6 +100,7 @@ class AsrService:
         self._runner = runner
         self._lock = threading.Lock()
         self._jobs: dict[str, AsrJob] = {}
+        self._uploads: dict[str, AsrUploadSession] = {}
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="localmark-asr")
         self._recognizer: Any = None
         self._unload_timer: threading.Timer | None = None
@@ -111,11 +131,110 @@ class AsrService:
                 raise ServiceError(404, "未找到该语音识别任务")
             return job.to_dict()
 
+    def create_upload(
+        self, user_id: str, video_key: str, total_chunks: int, filename: str = "audio.m4s"
+    ) -> dict[str, Any]:
+        if total_chunks < 1 or total_chunks > MAX_UPLOAD_CHUNKS:
+            raise ServiceError(400, f"音频分片数量无效（需在 1–{MAX_UPLOAD_CHUNKS} 之间）")
+        ext = Path(filename or "audio.m4s").suffix.lower()
+        if ext not in {".m4s", ".m4a", ".mp4", ".mp3", ".webm", ".ogg", ".opus", ".wav", ".aac", ".flac"}:
+            ext = ".m4s"
+        safe_name = f"uploaded_audio{ext}"
+        tmpdir = Path(tempfile.mkdtemp(prefix="localmark-asr-upload-"))
+        upload_id = uuid.uuid4().hex[:16]
+        session = AsrUploadSession(
+            upload_id=upload_id,
+            user_id=user_id,
+            video_key=video_key.strip(),
+            filename=safe_name,
+            total_chunks=total_chunks,
+            tmpdir=tmpdir,
+        )
+        with self._lock:
+            self._prune_old_jobs_locked()
+            self._uploads[upload_id] = session
+        return {
+            "uploadId": upload_id,
+            "totalChunks": total_chunks,
+            "maxChunkBytes": MAX_UPLOAD_CHUNK_BYTES,
+        }
+
+    def append_upload_chunk(self, user_id: str, upload_id: str, index: int, data: bytes) -> dict[str, Any]:
+        if not data:
+            raise ServiceError(400, "音频分片内容为空")
+        if len(data) > MAX_UPLOAD_CHUNK_BYTES:
+            raise ServiceError(413, f"单个音频分片超过上限（{MAX_UPLOAD_CHUNK_BYTES} 字节）")
+        with self._lock:
+            session = self._uploads.get(upload_id)
+            if not session or session.user_id != user_id:
+                raise ServiceError(404, "未找到该音频上传会话")
+            if index < 0 or index >= session.total_chunks:
+                raise ServiceError(400, f"分片序号越界：{index}")
+            chunk_path = session.tmpdir / f"chunk_{index:06d}.part"
+        chunk_path.write_bytes(data)
+        with self._lock:
+            session = self._uploads.get(upload_id)
+            if not session or session.user_id != user_id:
+                raise ServiceError(404, "音频上传会话已失效")
+            session.received.add(index)
+            session.updated_at = time.time()
+            return {
+                "uploadId": upload_id,
+                "index": index,
+                "receivedCount": len(session.received),
+                "totalChunks": session.total_chunks,
+            }
+
+    def commit_upload(self, user_id: str, upload_id: str) -> dict[str, Any]:
+        with self._lock:
+            session = self._uploads.get(upload_id)
+            if not session or session.user_id != user_id:
+                raise ServiceError(404, "未找到该音频上传会话")
+            missing = [i for i in range(session.total_chunks) if i not in session.received]
+            if missing:
+                raise ServiceError(400, f"音频分片不完整，缺少 {len(missing)} 片（首个缺失 #{missing[0]}）")
+            self._uploads.pop(upload_id, None)
+
+        assembled = session.tmpdir / session.filename
+        try:
+            with assembled.open("wb") as out_fp:
+                for i in range(session.total_chunks):
+                    part = session.tmpdir / f"chunk_{i:06d}.part"
+                    with part.open("rb") as in_fp:
+                        shutil.copyfileobj(in_fp, out_fp, length=256 * 1024)
+                    part.unlink(missing_ok=True)
+            if not assembled.is_file() or assembled.stat().st_size == 0:
+                raise ServiceError(400, "合并后的音频文件为空")
+        except Exception:
+            shutil.rmtree(session.tmpdir, ignore_errors=True)
+            raise
+
+        job_id = uuid.uuid4().hex[:16]
+        job = AsrJob(
+            job_id=job_id,
+            user_id=user_id,
+            url=f"upload://{assembled}",
+            video_key=session.video_key,
+            stage="音频已上传至服务器，排队等待识别…",
+            local_audio_path=assembled,
+            local_tmpdir=session.tmpdir,
+        )
+        with self._lock:
+            self._prune_old_jobs_locked()
+            self._jobs[job_id] = job
+        self._executor.submit(self._execute_job, job_id)
+        return job.to_dict()
+
     def _prune_old_jobs_locked(self) -> None:
         cutoff = time.time() - 3600
         stale = [jid for jid, j in self._jobs.items() if j.status in {"done", "error"} and j.updated_at < cutoff]
         for jid in stale:
             self._jobs.pop(jid, None)
+        stale_uploads = [uid for uid, s in self._uploads.items() if s.updated_at < cutoff]
+        for uid in stale_uploads:
+            s = self._uploads.pop(uid, None)
+            if s:
+                shutil.rmtree(s.tmpdir, ignore_errors=True)
 
     def _set_stage(self, job_id: str, stage: str, status: str | None = None) -> None:
         with self._lock:
@@ -133,13 +252,21 @@ class AsrService:
             if not job:
                 return
             job.status = "running"
-            job.stage = "正在准备下载纯音频…"
+            job.stage = "正在转码已上传的音频…" if job.local_audio_path else "正在准备下载纯音频…"
             job.updated_at = time.time()
             url = job.url
+            local_audio_path = job.local_audio_path
+            local_tmpdir = job.local_tmpdir
 
         try:
             if self._runner is not None:
                 cues, duration = self._runner(url, lambda s: self._set_stage(job_id, s))
+            elif local_audio_path is not None:
+                cues, duration = self._transcribe_audio_file(
+                    local_audio_path,
+                    local_tmpdir or local_audio_path.parent,
+                    lambda s: self._set_stage(job_id, s),
+                )
             else:
                 cues, duration = self._run_sensevoice_pipeline(url, lambda s: self._set_stage(job_id, s))
             if not cues:
@@ -161,6 +288,8 @@ class AsrService:
                     job.error = str(exc) or "未知错误"
                     job.updated_at = time.time()
         finally:
+            if local_tmpdir is not None:
+                shutil.rmtree(local_tmpdir, ignore_errors=True)
             self._schedule_unload()
 
     def _schedule_unload(self) -> None:
@@ -283,6 +412,13 @@ class AsrService:
             candidate_urls.extend(raw_urls)
         elif isinstance(data.get("durl"), list) and data["durl"]:
             first = data["durl"][0]
+            timelength_ms = int(data.get("timelength") or 0)
+            durl_len_ms = int(first.get("length") or 0)
+            if timelength_ms > 0 and durl_len_ms > 0 and durl_len_ms < timelength_ms * 0.85:
+                raise RuntimeError(
+                    f"B 站匿名接口仅返回了免费试看片段（{durl_len_ms / 60000:.1f} / {timelength_ms / 60000:.1f} 分钟），"
+                    "请使用已登录的浏览器端拉取完整音频后再识别。"
+                )
             if first.get("url"):
                 candidate_urls.append(str(first["url"]))
 
@@ -404,69 +540,85 @@ class AsrService:
                     raise RuntimeError("音频下载完成但未找到输出文件")
                 audio_file = audio_files[0]
 
-            on_stage("正在转码为 16kHz 单声道 WAV…")
-            wav_path = tmpdir / "audio_16k.wav"
-            conv = subprocess.run(
-                [ffmpeg, "-y", "-i", str(audio_file), "-ar", "16000", "-ac", "1", str(wav_path)],
-                capture_output=True,
-                text=True,
-                timeout=180,
-            )
-            if conv.returncode != 0 or not wav_path.is_file():
-                raise RuntimeError("ffmpeg 音频转码失败")
-
-            on_stage("正在加载 SenseVoice-Small (int8) 模型并识别…")
-            recognizer, vad_path = self._get_recognizer()
-            samples, sr = sf.read(str(wav_path), dtype="float32")
-            if sr != 16000:
-                raise RuntimeError(f"音频采样率异常：{sr}")
-            duration_sec = len(samples) / float(sr)
-
-            vad_config = sherpa_onnx.VadModelConfig()
-            vad_config.silero_vad.model = str(vad_path)
-            vad_config.silero_vad.min_silence_duration = 0.35
-            vad_config.silero_vad.min_speech_duration = 0.25
-            vad_config.silero_vad.max_speech_duration = 10.0
-            vad_config.sample_rate = sr
-
-            vad = sherpa_onnx.VoiceActivityDetector(vad_config, buffer_size_in_seconds=100)
-            window_size = vad_config.silero_vad.window_size
-            cues: list[dict[str, Any]] = []
-
-            def decode_pending() -> None:
-                while not vad.empty():
-                    seg = vad.front
-                    start = seg.start / float(sr)
-                    end = (seg.start + len(seg.samples)) / float(sr)
-                    stream = recognizer.create_stream()
-                    stream.accept_waveform(sr, seg.samples)
-                    recognizer.decode_stream(stream)
-                    tx = (stream.result.text or "").strip()
-                    if tx:
-                        cues.append(
-                            {
-                                "start": round(start, 2),
-                                "end": round(max(end, start + 0.2), 2),
-                                "text": tx,
-                            }
-                        )
-                    vad.pop()
-
-            total_samples = len(samples)
-            last_pct = -1
-            for i in range(0, total_samples, window_size):
-                chunk = samples[i : i + window_size]
-                if len(chunk) < window_size:
-                    chunk = np.pad(chunk, (0, window_size - len(chunk)))
-                vad.accept_waveform(chunk)
-                decode_pending()
-                pct = int((i * 100) / max(1, total_samples))
-                if pct >= last_pct + 10:
-                    last_pct = pct
-                    on_stage(f"正在用 SenseVoice 识别语音…（{pct}%）")
-
-            vad.flush()
-            decode_pending()
-            return cues, duration_sec
+            return self._transcribe_audio_file(audio_file, tmpdir, on_stage)
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def _transcribe_audio_file(
+        self, audio_file: Path, tmpdir: Path, on_stage: Callable[[str], None]
+    ) -> tuple[list[dict[str, Any]], float]:
+        try:
+            import numpy as np  # type: ignore
+            import sherpa_onnx  # type: ignore
+            import soundfile as sf  # type: ignore
+        except ImportError as exc:
+            raise RuntimeError("服务器缺少 sherpa-onnx / soundfile / numpy 依赖") from exc
+
+        ffmpeg = shutil.which(self._settings.asr_ffmpeg_bin) or self._settings.asr_ffmpeg_bin
+        if not shutil.which(ffmpeg):
+            raise RuntimeError(f"服务器未安装 ffmpeg（{ffmpeg}）")
+
+        on_stage("正在转码为 16kHz 单声道 WAV…")
+        wav_path = tmpdir / "audio_16k.wav"
+        conv = subprocess.run(
+            [ffmpeg, "-y", "-i", str(audio_file), "-ar", "16000", "-ac", "1", str(wav_path)],
+            capture_output=True,
+            text=True,
+            timeout=180,
+        )
+        if conv.returncode != 0 or not wav_path.is_file():
+            raise RuntimeError("ffmpeg 音频转码失败")
+
+        on_stage("正在加载 SenseVoice-Small (int8) 模型并识别…")
+        recognizer, vad_path = self._get_recognizer()
+        samples, sr = sf.read(str(wav_path), dtype="float32")
+        if sr != 16000:
+            raise RuntimeError(f"音频采样率异常：{sr}")
+        duration_sec = len(samples) / float(sr)
+
+        vad_config = sherpa_onnx.VadModelConfig()
+        vad_config.silero_vad.model = str(vad_path)
+        vad_config.silero_vad.min_silence_duration = 0.35
+        vad_config.silero_vad.min_speech_duration = 0.25
+        vad_config.silero_vad.max_speech_duration = 10.0
+        vad_config.sample_rate = sr
+
+        vad = sherpa_onnx.VoiceActivityDetector(vad_config, buffer_size_in_seconds=100)
+        window_size = vad_config.silero_vad.window_size
+        cues: list[dict[str, Any]] = []
+
+        def decode_pending() -> None:
+            while not vad.empty():
+                seg = vad.front
+                start = seg.start / float(sr)
+                end = (seg.start + len(seg.samples)) / float(sr)
+                stream = recognizer.create_stream()
+                stream.accept_waveform(sr, seg.samples)
+                recognizer.decode_stream(stream)
+                tx = (stream.result.text or "").strip()
+                if tx:
+                    cues.append(
+                        {
+                            "start": round(start, 2),
+                            "end": round(max(end, start + 0.2), 2),
+                            "text": tx,
+                        }
+                    )
+                vad.pop()
+
+        total_samples = len(samples)
+        last_pct = -1
+        for i in range(0, total_samples, window_size):
+            chunk = samples[i : i + window_size]
+            if len(chunk) < window_size:
+                chunk = np.pad(chunk, (0, window_size - len(chunk)))
+            vad.accept_waveform(chunk)
+            decode_pending()
+            pct = int((i * 100) / max(1, total_samples))
+            if pct >= last_pct + 10:
+                last_pct = pct
+                on_stage(f"正在用 SenseVoice 识别语音…（{pct}%）")
+
+        vad.flush()
+        decode_pending()
+        return cues, duration_sec

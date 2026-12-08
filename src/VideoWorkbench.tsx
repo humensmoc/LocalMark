@@ -184,9 +184,12 @@ export function VideoWorkbench({
 
   useEffect(() => {
     void refreshState();
-    const onMessage = (m: { type?: string; videoKey?: string }) => {
+    const onMessage = (m: { type?: string; videoKey?: string; stage?: string }) => {
       if (m?.type === "video-workbench-changed" && target && (!m.videoKey || m.videoKey === target.key)) {
         void refreshState();
+      }
+      if (m?.type === "video-asr-upload-progress" && target && m.videoKey === target.key && m.stage) {
+        setAsrStage(m.stage);
       }
     };
     chrome.runtime.onMessage.addListener(onMessage);
@@ -206,17 +209,40 @@ export function VideoWorkbench({
     setError("");
     setAsrStage("正在提交服务器语音识别任务…");
     try {
-      const started = await chrome.runtime.sendMessage({
-        type: "video-asr-start",
-        url: rawUrl,
-        videoKey: target.key,
-      });
-      if (!started?.ok || !started.data?.jobId) {
-        throw Error(started?.error || "启动服务器语音识别失败。");
+      let jobId = "";
+      let serverUrl: string | undefined;
+      let initialStage = "";
+
+      if (target.site === "bilibili" && typeof tabId === "number") {
+        const uploaded = await chrome.tabs
+          .sendMessage(tabId, { type: "video-bilibili-asr-upload", videoKey: target.key })
+          .catch(() => null);
+        if (uploaded && !uploaded.ok) {
+          throw Error(uploaded.error || "浏览器端拉取 B 站音频失败。");
+        }
+        if (uploaded?.ok && uploaded.result?.jobId) {
+          jobId = String(uploaded.result.jobId);
+          serverUrl = uploaded.result.serverUrl;
+          initialStage = uploaded.result.stage || "";
+        }
       }
-      const { jobId, serverUrl } = started.data as { jobId: string; serverUrl?: string };
-      setAsrStage(started.data.stage || "任务已排队，等待服务器处理…");
-      for (let i = 0; i < 240; i++) {
+
+      if (!jobId) {
+        const started = await chrome.runtime.sendMessage({
+          type: "video-asr-start",
+          url: rawUrl,
+          videoKey: target.key,
+        });
+        if (!started?.ok || !started.data?.jobId) {
+          throw Error(started?.error || "启动服务器语音识别失败。");
+        }
+        jobId = String(started.data.jobId);
+        serverUrl = started.data.serverUrl;
+        initialStage = started.data.stage || "";
+      }
+
+      setAsrStage(initialStage || "任务已排队，等待服务器处理…");
+      for (let i = 0; i < 600; i++) {
         await new Promise((r) => setTimeout(r, 2500));
         if (!alive.current) return;
         const polled = await chrome.runtime.sendMessage({
@@ -238,7 +264,7 @@ export function VideoWorkbench({
           throw Error(polled.data?.error || "服务器语音识别失败。");
         }
       }
-      throw Error("服务器语音识别超时（超过 10 分钟）。");
+      throw Error("服务器语音识别超时（超过 25 分钟）。");
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {

@@ -53,7 +53,7 @@ import {
   type SharedOverlay,
 } from "./shared-view";
 import { openSidePanelFromPage } from "./page-bridge";
-import { transcriptRequest } from "./video-transcript";
+import { bilibiliAudioInfoRequest, transcriptRequest } from "./video-transcript";
 import { runFavBulk } from "./fav-bulk-run";
 import { gdcPlaybackRequest } from "./gdc-transcript";
 import type { Request } from "./protocol";
@@ -1097,7 +1097,7 @@ async function downloadSharedImages(
 }
 
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
-  if (["changed", "page-updated", "threads-changed"].includes(message?.type)) return false;
+  if (["changed", "page-updated", "threads-changed", "video-asr-upload-progress"].includes(message?.type)) return false;
   // A liveness check must never enter the storage/filesystem queue.
   if (message?.type === "video-transcript-ping") {
     reply({ ok: true, version: chrome.runtime.getManifest().version });
@@ -1119,12 +1119,22 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
       error => reply({ ok: false, error: error instanceof Error ? error.message : String(error) }));
     return true;
   }
+  if (message?.type === "video-bilibili-audio-info") {
+    void bilibiliAudioInfoRequest(message, sender).then(
+      data => reply({ ok: true, data }),
+      error => reply({ ok: false, error: error instanceof Error ? error.message : String(error) }),
+    );
+    return true;
+  }
   if (
     message?.type === "video-asr-cache-get" ||
     message?.type === "video-asr-cache-set" ||
     message?.type === "video-draft-get" ||
     message?.type === "video-draft-set" ||
     message?.type === "video-asr-start" ||
+    message?.type === "video-asr-upload-init" ||
+    message?.type === "video-asr-upload-chunk" ||
+    message?.type === "video-asr-upload-commit" ||
     message?.type === "video-asr-poll" ||
     message?.type === "video-clean-start" ||
     message?.type === "video-clean-poll"
@@ -1188,6 +1198,59 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
         if (!resp.ok) {
           const text = await resp.text().catch(() => "");
           throw Error(`启动语音识别失败（HTTP ${resp.status}）${text ? `：${text.slice(0, 160)}` : ""}`);
+        }
+        const data = (await resp.json()) as Record<string, unknown>;
+        return { ...data, serverUrl: baseUrl };
+      }
+      if (message.type === "video-asr-upload-init") {
+        const resp = await fetch(`${baseUrl}/api/asr/uploads`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            videoKey: String(message.videoKey ?? ""),
+            totalChunks: Number(message.totalChunks ?? 0),
+            filename: String(message.filename ?? "audio.m4s"),
+          }),
+          signal: AbortSignal.timeout(20000),
+        });
+        if (!resp.ok) {
+          const text = await resp.text().catch(() => "");
+          throw Error(`初始化音频上传失败（HTTP ${resp.status}）${text ? `：${text.slice(0, 160)}` : ""}`);
+        }
+        const data = (await resp.json()) as Record<string, unknown>;
+        return { ...data, serverUrl: baseUrl };
+      }
+      if (message.type === "video-asr-upload-chunk") {
+        const uploadId = encodeURIComponent(String(message.uploadId ?? ""));
+        const index = Number(message.index ?? -1);
+        const b64 = String(message.chunkBase64 ?? "");
+        const binary = atob(b64);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+        const chunkHeaders: Record<string, string> = { "Content-Type": "application/octet-stream" };
+        if (headers.Authorization) chunkHeaders.Authorization = headers.Authorization;
+        const resp = await fetch(`${baseUrl}/api/asr/uploads/${uploadId}/chunks/${index}`, {
+          method: "PUT",
+          headers: chunkHeaders,
+          body: bytes,
+          signal: AbortSignal.timeout(45000),
+        });
+        if (!resp.ok) {
+          const text = await resp.text().catch(() => "");
+          throw Error(`上传音频分片失败（HTTP ${resp.status}）${text ? `：${text.slice(0, 160)}` : ""}`);
+        }
+        return (await resp.json()) as Record<string, unknown>;
+      }
+      if (message.type === "video-asr-upload-commit") {
+        const uploadId = encodeURIComponent(String(message.uploadId ?? ""));
+        const resp = await fetch(`${baseUrl}/api/asr/uploads/${uploadId}/commit`, {
+          method: "POST",
+          headers,
+          signal: AbortSignal.timeout(60000),
+        });
+        if (!resp.ok) {
+          const text = await resp.text().catch(() => "");
+          throw Error(`提交音频识别任务失败（HTTP ${resp.status}）${text ? `：${text.slice(0, 160)}` : ""}`);
         }
         const data = (await resp.json()) as Record<string, unknown>;
         return { ...data, serverUrl: baseUrl };

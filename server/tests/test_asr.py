@@ -158,3 +158,80 @@ def test_clean_job_lifecycle_and_surrogate_sanitization(client: TestClient, user
     assert captured_calls[2][0] == CHUNK_SYSTEM_PROMPT
     assert "第二段结尾内容。" in captured_calls[2][1]
     assert captured_calls[3][0] == SUMMARY_SYSTEM_PROMPT
+
+
+def test_asr_chunked_upload_and_isolation(client: TestClient, users):
+    from pathlib import Path
+
+    token = login_extension(client, "alice@example.com", "alice-secret-123")
+    headers = auth_headers(token)
+    bob_token = login_extension(client, "bob@example.com", "bob-secret-456")
+    bob_headers = auth_headers(bob_token)
+
+    seen_bytes: list[bytes] = []
+
+    def fake_runner(url: str, on_stage):
+        assert url.startswith("upload://")
+        audio_path = Path(url[len("upload://") :])
+        seen_bytes.append(audio_path.read_bytes())
+        on_stage("正在识别已上传音频…")
+        return ([{"start": 0.0, "end": 5.0, "text": "完整充电视频字幕"}], 7936.0)
+
+    client.app.state.asr_service = AsrService(client.app.state.settings, runner=fake_runner)
+
+    # 1. Create upload session for 2 chunks
+    init = client.post(
+        "/api/asr/uploads",
+        json={"videoKey": "bilibili:BV1RDazzYEP9:1", "totalChunks": 2, "filename": "audio.m4s"},
+        headers=headers,
+    )
+    assert init.status_code == 201
+    upload_id = init.json()["uploadId"]
+
+    # 2. Bob cannot upload to Alice's session
+    other = client.put(
+        f"/api/asr/uploads/{upload_id}/chunks/0",
+        content=b"forbidden",
+        headers={**bob_headers, "Content-Type": "application/octet-stream"},
+    )
+    assert other.status_code == 404
+
+    # 3. Upload chunk 0, commit early should fail with 400
+    c0 = client.put(
+        f"/api/asr/uploads/{upload_id}/chunks/0",
+        content=b"HELLO-",
+        headers={**headers, "Content-Type": "application/octet-stream"},
+    )
+    assert c0.status_code == 200
+    assert c0.json()["receivedCount"] == 1
+
+    early = client.post(f"/api/asr/uploads/{upload_id}/commit", headers=headers)
+    assert early.status_code == 400
+
+    # 4. Upload chunk 1 and commit
+    c1 = client.put(
+        f"/api/asr/uploads/{upload_id}/chunks/1",
+        content=b"AUDIO!",
+        headers={**headers, "Content-Type": "application/octet-stream"},
+    )
+    assert c1.status_code == 200
+    assert c1.json()["receivedCount"] == 2
+
+    committed = client.post(f"/api/asr/uploads/{upload_id}/commit", headers=headers)
+    assert committed.status_code == 202
+    job_id = committed.json()["jobId"]
+
+    final = None
+    for _ in range(30):
+        resp = client.get(f"/api/asr/jobs/{job_id}", headers=headers)
+        assert resp.status_code == 200
+        data = resp.json()
+        if data["status"] == "done":
+            final = data
+            break
+        time.sleep(0.05)
+
+    assert final is not None
+    assert final["cues"][0]["text"] == "完整充电视频字幕"
+    assert final["durationSec"] == 7936.0
+    assert seen_bytes == [b"HELLO-AUDIO!"]

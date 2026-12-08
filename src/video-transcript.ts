@@ -504,3 +504,158 @@ export async function transcriptRequest(
   if ("error" in result) throw Error(result.error);
   return result;
 }
+
+export type BilibiliAudioInfo = {
+  isPaywalled: boolean;
+  totalDuration: number;
+  dashDuration: number;
+  urls: string[];
+  mimeType: string;
+};
+
+// Serialized by chrome.scripting into MAIN. Reads the logged-in Bilibili
+// player's DASH audio URLs without sending user cookies to the server.
+export function readBilibiliAudioInfo(
+  expectedKey: string,
+): BilibiliAudioInfo | { error: string } {
+  try {
+    type Obj = Record<string, any>;
+    const w = window as unknown as Obj;
+    const u = new URL(location.href);
+    if (!/^(www\.)?bilibili\.com$/.test(u.hostname))
+      return { error: "仅支持在 Bilibili 视频页读取音频流。" };
+    const id = u.pathname.match(/^\/video\/(BV[\w]+|av\d+)/i)?.[1];
+    const part = Number(u.searchParams.get("p")) || 1;
+    const key = `bilibili:${id}:${part}`;
+    if (!id || key !== expectedKey)
+      return { error: "视频已切换，请刷新页面后重试。" };
+
+    const vd = w.__INITIAL_STATE__?.videoData;
+    const vdMatches =
+      vd && (vd.bvid === id || `av${vd.aid}` === id);
+    const pageInfo = vdMatches
+      ? vd.pages?.find((p: Obj) => Number(p.page) === part)
+      : null;
+    const rights = vdMatches ? vd.rights || {} : {};
+    const isPaywalled = Boolean(
+      vdMatches &&
+        (vd.is_upower_exclusive ||
+          rights.pay ||
+          rights.ugc_pay ||
+          rights.arc_pay),
+    );
+    const totalDuration = Number(
+      pageInfo?.duration || (vdMatches ? vd.duration : 0) || 0,
+    );
+
+    const native = w.__localmarkNativeSubtitles;
+    const capturedPlayurl = ((native?.records || []) as Obj[])
+      .filter(
+        (r) =>
+          r.type === "bili-playurl" &&
+          r.key === key &&
+          r.data?.code === 0 &&
+          Array.isArray(r.data?.data?.dash?.audio) &&
+          r.data.data.dash.audio.length > 0,
+      )
+      .at(-1);
+
+    const playData: Obj | null =
+      capturedPlayurl?.data?.data ||
+      (vdMatches &&
+      w.__playinfo__?.code === 0 &&
+      Array.isArray(w.__playinfo__?.data?.dash?.audio) &&
+      w.__playinfo__.data.dash.audio.length > 0
+        ? w.__playinfo__.data
+        : null);
+
+    const dashAudios: Obj[] = Array.isArray(playData?.dash?.audio)
+      ? [...playData.dash.audio]
+      : [];
+    dashAudios.sort(
+      (a, b) => Number(a.bandwidth || 0) - Number(b.bandwidth || 0),
+    );
+
+    const urls: string[] = [];
+    const seen = new Set<string>();
+    const addUrl = (raw: unknown) => {
+      if (typeof raw !== "string" || !raw.trim()) return;
+      try {
+        const parsed = new URL(raw.trim(), location.href);
+        if (parsed.protocol === "http:") parsed.protocol = "https:";
+        if (parsed.protocol !== "https:") return;
+        const href = parsed.href;
+        if (!seen.has(href)) {
+          seen.add(href);
+          urls.push(href);
+        }
+      } catch {
+        /* ignore invalid URL */
+      }
+    };
+
+    const best = dashAudios[0];
+    if (best) {
+      addUrl(best.baseUrl || best.base_url);
+      for (const b of best.backupUrl || best.backup_url || []) addUrl(b);
+    }
+    // Also add second-lowest track as fallback in case the lowest track's CDN fails.
+    const second = dashAudios[1];
+    if (second) {
+      addUrl(second.baseUrl || second.base_url);
+    }
+
+    const dashDuration = Number(
+      playData?.dash?.duration ||
+        (playData?.timelength ? Math.round(Number(playData.timelength) / 1000) : 0) ||
+        0,
+    );
+
+    return {
+      isPaywalled,
+      totalDuration,
+      dashDuration,
+      urls,
+      mimeType: String(best?.mimeType || best?.mime_type || "audio/mp4"),
+    };
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+export async function bilibiliAudioInfoRequest(
+  message: { videoKey?: unknown },
+  sender: chrome.runtime.MessageSender,
+): Promise<BilibiliAudioInfo> {
+  const origin = sender.url ? new URL(sender.url) : null;
+  if (
+    sender.id !== chrome.runtime.id ||
+    sender.frameId !== 0 ||
+    sender.tab?.id === undefined ||
+    !origin ||
+    !/^https?:$/.test(origin.protocol) ||
+    !/^(www\.)?bilibili\.com$/.test(origin.hostname) ||
+    typeof message.videoKey !== "string"
+  )
+    throw Error("只能读取当前 Bilibili 视频页的音频流信息。");
+  const results = await transcriptDeadline(
+    chrome.scripting.executeScript({
+      target: {
+        tabId: sender.tab.id,
+        ...(sender.documentId
+          ? { documentIds: [sender.documentId] }
+          : { frameIds: [0] }),
+      },
+      world: "MAIN",
+      injectImmediately: true,
+      func: readBilibiliAudioInfo,
+      args: [message.videoKey],
+    }),
+    10000,
+    "读取 Bilibili 音频流信息超时。",
+  );
+  const result = results[0]?.result;
+  if (!result) throw Error("无法读取页面音频流信息，请刷新页面后重试。");
+  if ("error" in result) throw Error(result.error);
+  return result;
+}

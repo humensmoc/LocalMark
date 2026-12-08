@@ -14,6 +14,12 @@ class AsrJobCreateRequest(BaseModel):
     videoKey: str = Field(default="", max_length=500)
 
 
+class AsrUploadCreateRequest(BaseModel):
+    videoKey: str = Field(default="", max_length=500)
+    totalChunks: int = Field(ge=1, le=600)
+    filename: str = Field(default="audio.m4s", max_length=200)
+
+
 class SubtitleCueInput(BaseModel):
     start: float
     end: float
@@ -48,6 +54,37 @@ def get_asr_job(
     ctx: AuthContext = Depends(get_auth_context),
 ) -> dict:
     return request.app.state.asr_service.get_job(ctx.user.id, job_id)
+
+
+@router.post("/api/asr/uploads", status_code=201)
+def create_asr_upload(
+    body: AsrUploadCreateRequest,
+    request: Request,
+    ctx: AuthContext = Depends(get_auth_context),
+) -> dict:
+    return request.app.state.asr_service.create_upload(
+        ctx.user.id, body.videoKey, body.totalChunks, body.filename
+    )
+
+
+@router.put("/api/asr/uploads/{upload_id}/chunks/{index}")
+async def upload_asr_chunk(
+    upload_id: str,
+    index: int,
+    request: Request,
+    ctx: AuthContext = Depends(get_auth_context),
+) -> dict:
+    data = await request.body()
+    return request.app.state.asr_service.append_upload_chunk(ctx.user.id, upload_id, index, data)
+
+
+@router.post("/api/asr/uploads/{upload_id}/commit", status_code=202)
+def commit_asr_upload(
+    upload_id: str,
+    request: Request,
+    ctx: AuthContext = Depends(get_auth_context),
+) -> dict:
+    return request.app.state.asr_service.commit_upload(ctx.user.id, upload_id)
 
 
 @router.post("/api/asr/clean-jobs", status_code=202)

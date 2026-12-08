@@ -7,6 +7,7 @@ import {
   type VideoTarget,
   type SubtitleCue,
 } from "./video-transcript";
+import { tryBrowserBilibiliAsrUpload } from "./video-audio-upload";
 import style from "./video-transcript.css?inline";
 import { transcriptMessage } from "./transcript-async";
 import { Icon } from "./Icon";
@@ -323,17 +324,37 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
     setAsrError("");
     setAsrStage("正在提交服务器语音识别任务…");
     try {
-      const started = await chrome.runtime.sendMessage({
-        type: "video-asr-start",
-        url: location.href,
-        videoKey: target.key,
-      });
-      if (!started?.ok || !started.data?.jobId) {
-        throw Error(started?.error || "启动服务器语音识别失败。");
+      let jobId = "";
+      let serverUrl: string | undefined;
+      let initialStage = "";
+
+      if (target.site === "bilibili") {
+        const uploaded = await tryBrowserBilibiliAsrUpload(target.key, (stage) => {
+          if (alive.current) setAsrStage(stage);
+        });
+        if (uploaded) {
+          jobId = uploaded.jobId;
+          serverUrl = uploaded.serverUrl;
+          initialStage = uploaded.stage || "";
+        }
       }
-      const { jobId, serverUrl } = started.data as { jobId: string; serverUrl?: string };
-      setAsrStage(started.data.stage || "任务已排队，等待服务器处理…");
-      for (let i = 0; i < 240; i++) {
+
+      if (!jobId) {
+        const started = await chrome.runtime.sendMessage({
+          type: "video-asr-start",
+          url: location.href,
+          videoKey: target.key,
+        });
+        if (!started?.ok || !started.data?.jobId) {
+          throw Error(started?.error || "启动服务器语音识别失败。");
+        }
+        jobId = String(started.data.jobId);
+        serverUrl = started.data.serverUrl;
+        initialStage = started.data.stage || "";
+      }
+
+      setAsrStage(initialStage || "任务已排队，等待服务器处理…");
+      for (let i = 0; i < 600; i++) {
         await new Promise((r) => setTimeout(r, 2500));
         if (!alive.current) return;
         const polled = await chrome.runtime.sendMessage({
@@ -358,7 +379,7 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
           throw Error(polled.data?.error || "服务器语音识别失败。");
         }
       }
-      throw Error("服务器语音识别超时（超过 10 分钟），请稍后重试。");
+      throw Error("服务器语音识别超时（超过 25 分钟），请稍后重试。");
     } catch (e) {
       if (alive.current) setAsrError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -398,6 +419,17 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
         setViewMode("article");
         if (message.fullscreen) setFullscreen(true);
         sendResponse({ ok: true });
+        return true;
+      }
+      if (message?.type === "video-bilibili-asr-upload" && message.videoKey === target.key) {
+        void tryBrowserBilibiliAsrUpload(target.key, (stage) => {
+          if (alive.current) setAsrStage(stage);
+          void chrome.runtime
+            .sendMessage({ type: "video-asr-upload-progress", videoKey: target.key, stage })
+            .catch(() => {});
+        })
+          .then((result) => sendResponse({ ok: true, result }))
+          .catch((e) => sendResponse({ ok: false, error: e instanceof Error ? e.message : String(e) }));
         return true;
       }
       if (message?.type === "video-get-live-transcript" && message.videoKey === target.key) {
