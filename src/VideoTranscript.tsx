@@ -892,6 +892,12 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
   }
   useEffect(() => {
     const listener = (message: { type?: string; action?: string; id?: string; key?: string }, sender: chrome.runtime.MessageSender, reply: (value: unknown) => void) => {
+      if (message?.type === "video-quick-keyframe") {
+        if (sender.id !== chrome.runtime.id) return false;
+        void quickSaveRef.current("keyframe", { fromShortcut: true });
+        reply({ ok: true });
+        return false;
+      }
       if (message?.type !== "video-mark-action") return false;
       if (sender.id !== chrome.runtime.id || message.key !== target.key) { reply({ ok: false, error: "视频已切换。" }); return false; }
       const mark = marks.find(item => item.id === message.id);
@@ -975,7 +981,7 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
     return response.data as { currentTime: number; wasPlaying: boolean; viewportWidth: number; viewportHeight: number;
       videoRect: { left: number; top: number; width: number; height: number } };
   }
-  async function quickSave(kind: VideoMark["kind"]) {
+  async function quickSave(kind: VideoMark["kind"], options?: { fromShortcut?: boolean }) {
     if (markBusy || ((kind === "subtitle" || kind === "comment") && !quickNote.trim())) return;
     if (kind === "subtitle" && !hasTranscript) return;
     setMarkBusy(true); setMarkError("");
@@ -1024,7 +1030,12 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
           to: cue ? videoCueRef(cue, index) : undefined,
           text: cue?.text ?? "", note: quickNote, color: library ? initialHighlightColor(library) : "yellow" }, captureRect });
       setLibrary(next); setQuickNote(""); setQuickExpanded(false);
-    } catch (error) { setMarkError(String(error)); }
+      if (options?.fromShortcut) showVideoShortcutToast(`已添加关键帧 · ${subtitleTime(time)}`);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      setMarkError(msg);
+      if (options?.fromShortcut) showVideoShortcutToast(`打标失败：${msg}`, true);
+    }
     finally {
       if (resume) {
         if (target.site === "gdcvault") await playerState("resume").catch(() => {});
@@ -1034,6 +1045,8 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
       setMarkBusy(false);
     }
   }
+  const quickSaveRef = useRef(quickSave);
+  quickSaveRef.current = quickSave;
   const items = useMemo(() => data?.cues.map((cue, index) => ({ cue, index })) ?? [], [data]);
   const matches = useMemo(() => transcriptMatches(data?.cues ?? [], query), [data, query]);
   const activeMatch = Math.min(searchMatch, Math.max(0, matches.length - 1));
@@ -1617,7 +1630,7 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
           <Icon name="locate" size={17} />
         </button>
         <button type="button" className="icon-button" aria-label="截图并标注" title="截图" disabled={markBusy} onClick={() => void quickSave("screenshot")}><Icon name="image" size={17} /></button>
-        <button type="button" className="icon-button" aria-label="添加关键帧" title="关键帧" disabled={markBusy} onClick={() => void quickSave("keyframe")}><Icon name="bookmark" size={17} /></button>
+        <button type="button" className="icon-button" aria-label="添加关键帧" aria-keyshortcuts="Alt+B" title="关键帧（Alt+B / Option+B）" disabled={markBusy} onClick={() => void quickSave("keyframe")}><Icon name="bookmark" size={17} /></button>
         <div className={`quick-input${quickExpanded ? " expanded" : ""}`}>
           <textarea ref={quickInput} aria-label={hasTranscript ? "当前字幕批注" : "当前视频时间点评论"} aria-keyshortcuts="Shift+Enter" title="在页面按 Shift+Enter 快速输入" placeholder={hasTranscript ? "给当前字幕写批注…" : "给当前视频时间点写评论…"} value={quickNote} rows={1} maxLength={100000}
             onFocus={() => setQuickExpanded(true)} onChange={event => setQuickNote(event.target.value)}
@@ -1796,6 +1809,62 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
       </div>
     </section>
   );
+}
+
+const VIDEO_SHORTCUT_TOAST_ID = "localmark-video-shortcut-toast";
+let shortcutToastTimer: ReturnType<typeof setTimeout> | null = null;
+
+export function resolveToastContainer(doc: Document = document): HTMLElement | null {
+  const fs = doc.fullscreenElement;
+  if (
+    fs instanceof HTMLElement &&
+    !(fs instanceof HTMLIFrameElement) &&
+    !(fs instanceof HTMLVideoElement)
+  ) {
+    return fs;
+  }
+  return doc.body;
+}
+
+export function showVideoShortcutToast(text: string, isError = false, doc: Document = document) {
+  if (shortcutToastTimer) {
+    clearTimeout(shortcutToastTimer);
+    shortcutToastTimer = null;
+  }
+  doc.getElementById(VIDEO_SHORTCUT_TOAST_ID)?.remove();
+  const container = resolveToastContainer(doc);
+  if (!container) return;
+  const toast = doc.createElement("div");
+  toast.id = VIDEO_SHORTCUT_TOAST_ID;
+  toast.setAttribute("role", "status");
+  toast.setAttribute("aria-live", "polite");
+  toast.textContent = text;
+  toast.style.cssText = [
+    "all:initial",
+    "position:fixed",
+    "top:24px",
+    "right:24px",
+    "z-index:2147483647",
+    "pointer-events:none",
+    "padding:9px 14px",
+    "border-radius:10px",
+    `background:${isError ? "rgba(153, 27, 27, 0.92)" : "rgba(24, 24, 27, 0.88)"}`,
+    "color:#fff",
+    "font:500 13px/1.4 -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif",
+    "box-shadow:0 8px 24px rgba(0, 0, 0, 0.28)",
+    "border:1px solid rgba(255, 255, 255, 0.14)",
+    "backdrop-filter:blur(8px)",
+    "transition:opacity 0.2s ease",
+    "opacity:1",
+  ].join(";");
+  container.appendChild(toast);
+  shortcutToastTimer = setTimeout(() => {
+    toast.style.opacity = "0";
+    shortcutToastTimer = setTimeout(() => {
+      toast.remove();
+      shortcutToastTimer = null;
+    }, 220);
+  }, 1800);
 }
 
 export function mountVideoTranscript() {

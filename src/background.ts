@@ -1714,6 +1714,14 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
 });
 // Chrome owns action/shortcut toggling, including focus and the native close button.
 void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true });
+chrome.commands?.onCommand.addListener((command) => {
+  if (command !== "video-keyframe") return;
+  void (async () => {
+    const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    if (!tab?.id) return;
+    await chrome.tabs.sendMessage(tab.id, { type: "video-quick-keyframe" }).catch(() => {});
+  })();
+});
 // Recreate the retry alarm on worker startup too; alarms are not guaranteed across restarts.
 void chrome.alarms.create("retry-sync", { periodInMinutes: 1 });
 chrome.alarms.onAlarm.addListener((alarm) => {

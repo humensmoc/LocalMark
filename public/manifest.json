@@ -83,6 +83,13 @@
         "default": "Ctrl+B",
         "mac": "Command+B"
       }
+    },
+    "video-keyframe": {
+      "suggested_key": {
+        "default": "Alt+B",
+        "mac": "Alt+B"
+      },
+      "description": "在当前视频时间点快速打标（关键帧）"
     }
   }
 }
