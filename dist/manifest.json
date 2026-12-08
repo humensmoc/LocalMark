@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "本地摘录 · Web Clipper",
   "description": "在网页上高亮、批注和分类，将每页摘录自动保存到本地 Markdown 与 JSON。",
-  "version": "0.4.6",
+  "version": "0.4.8",
   "minimum_chrome_version": "128",
   "permissions": [
     "storage",
@@ -83,6 +83,13 @@
         "default": "Ctrl+B",
         "mac": "Command+B"
       }
+    },
+    "video-keyframe": {
+      "suggested_key": {
+        "default": "Alt+B",
+        "mac": "Alt+B"
+      },
+      "description": "在当前视频时间点快速打标（关键帧）"
     }
   }
 }
