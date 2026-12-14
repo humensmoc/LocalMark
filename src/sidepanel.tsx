@@ -147,14 +147,19 @@ function App({ windowId, initial }: { windowId: number; initial: Drafts }) {
   const legacyCurrent = rawUrl !== url
     ? Object.values(lib.entries).find((e) => e.page.url === rawUrl)?.page
     : undefined;
+  // 消息监听器只在挂载时注册一次，闭包里的 current 会停留在首次渲染（通常为空），
+  // 因此用 ref 读取最新页面 id，避免 threads-changed 广播时把本页线程清空。
+  const currentPageIdRef = useRef<string | undefined>(undefined);
+  currentPageIdRef.current = current?.id;
   const loadCurrentThreads = async (pid?: string) => {
-    const targetId = pid ?? current?.id;
+    const targetId = pid ?? currentPageIdRef.current;
     if (!targetId) {
       setPageThreads([]);
       return;
     }
     try {
       const resp = await chrome.runtime.sendMessage({ type: "cloud-threads-list", pageId: targetId });
+      if (targetId !== currentPageIdRef.current) return;
       if (resp?.ok && Array.isArray(resp.data?.threads)) {
         setPageThreads(resp.data.threads as CloudAnnotationThread[]);
       }
