@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="zh-CN" data-frame="video" class="dark" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>多端知识工具如何做整体前端样式重构与设计系统落地</title>
+    <style>
+      * { box-sizing: border-box; }
+      html, body {
+        margin: 0;
+        padding: 0;
+        min-height: 100vh;
+        background: #0d1014;
+        color: #e2e8f0;
+        font-family: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+      }
+      html[data-theme="light"], html[data-theme="light"] body {
+        background: #f3f5f7;
+        color: #182026;
+      }
+      .mock-bili-layout {
+        display: grid;
+        grid-template-columns: minmax(320px, 1fr) 410px;
+        gap: 20px;
+        max-width: 1280px;
+        margin: 0 auto;
+        padding: 18px 20px;
+        align-items: start;
+      }
+      .bpx-player-video-wrap {
+        background: linear-gradient(135deg, #101824 0%, #091318 60%, #101e1b 100%);
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        border-radius: 12px;
+        aspect-ratio: 16 / 9;
+        position: relative;
+        overflow: hidden;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        padding: 20px;
+      }
+      .bpx-player-video-wrap video {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        opacity: 0;
+        pointer-events: none;
+      }
+      .mock-player-badge {
+        align-self: flex-start;
+        font-size: 12px;
+        padding: 4px 10px;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.08);
+        color: #94a3b8;
+      }
+      .mock-player-center {
+        text-align: center;
+        z-index: 1;
+      }
+      .mock-player-center h2 {
+        margin: 0 0 8px;
+        font-size: 18px;
+        color: #f1f5f9;
+        font-weight: 600;
+      }
+      .mock-player-center p {
+        margin: 0;
+        font-size: 13px;
+        color: #94a3b8;
+      }
+      .mock-player-controls {
+        z-index: 1;
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        background: rgba(0, 0, 0, 0.45);
+        padding: 10px 12px;
+        border-radius: 8px;
+      }
+      .mock-player-controls button {
+        background: #1d9a77;
+        color: #fff;
+        border: none;
+        border-radius: 6px;
+        padding: 6px 12px;
+        font-size: 12px;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      .mock-player-controls input[type="range"] {
+        flex: 1;
+        accent-color: #1d9a77;
+      }
+      .mock-player-controls span {
+        font-size: 12px;
+        font-variant-numeric: tabular-nums;
+        color: #cbd5e1;
+      }
+      .mock-video-meta {
+        margin-top: 14px;
+      }
+      .mock-video-meta h1 {
+        margin: 0 0 6px;
+        font-size: 18px;
+        font-weight: 600;
+      }
+      .mock-video-meta .up-name {
+        font-size: 13px;
+        color: #94a3b8;
+      }
+      .right-container {
+        min-width: 0;
+      }
+      #danmukuBox {
+        border: 1px dashed rgba(148, 163, 184, 0.25);
+        border-radius: 8px;
+        padding: 12px;
+        font-size: 12px;
+        color: #64748b;
+        text-align: center;
+      }
+      @media (max-width: 820px) {
+        .mock-bili-layout {
+          grid-template-columns: 1fr;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="mock-bili-layout">
+      <div>
+        <div class="bpx-player-video-wrap">
+          <video></video>
+          <div class="mock-player-badge">模拟 B 站播放器 · 拖动进度条可联动右侧字幕与 Ctrl+G</div>
+          <div class="mock-player-center">
+            <h2>多端知识工具如何做整体前端样式重构</h2>
+            <p>可点击右侧面板「整理文字版」或「全屏」按钮测试全屏阅读与进度条</p>
+          </div>
+          <div class="mock-player-controls">
+            <button id="mock-play-btn" type="button">开始模拟播放</button>
+            <input id="mock-scrubber" type="range" min="0" max="210" value="28" />
+            <span id="mock-time-label">00:28 / 03:30</span>
+          </div>
+        </div>
+        <div class="mock-video-meta">
+          <h1>多端知识工具如何做整体前端样式重构与设计系统落地</h1>
+          <div class="up-name">LocalMark Design Lab · 2026-12-14</div>
+        </div>
+      </div>
+      <div class="right-container">
+        <div id="danmukuBox">原网页弹幕列表占位区</div>
+      </div>
+    </div>
+    <script type="module" src="./boot-video.ts"></script>
+  </body>
+</html>

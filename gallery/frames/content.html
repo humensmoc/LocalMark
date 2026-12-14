@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="zh-CN" data-frame="content">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Interoperable Context: 设计跨工具的本地知识架构</title>
+    <link rel="stylesheet" href="/public/highlights.css" />
+    <style>
+      body {
+        margin: 0;
+        background: #f8faf9;
+        color: #1a2320;
+        font-family: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+        line-height: 1.8;
+      }
+      html[data-theme="dark"] body {
+        background: #111417;
+        color: #dce4ec;
+      }
+      .sample-article {
+        max-width: 720px;
+        margin: 0 auto;
+        padding: 36px 28px 120px;
+      }
+      .sample-tip {
+        font-size: 12px;
+        padding: 8px 12px;
+        border-radius: 8px;
+        margin-bottom: 24px;
+        background: rgba(29, 154, 119, 0.12);
+        color: #116950;
+      }
+      html[data-theme="dark"] .sample-tip {
+        color: #7dd8be;
+      }
+      .sample-article h1 {
+        font-size: 26px;
+        line-height: 1.3;
+        margin: 0 0 18px;
+      }
+      .sample-article h2 {
+        font-size: 19px;
+        margin: 28px 0 12px;
+      }
+      .sample-article p {
+        margin: 0 0 16px;
+        font-size: 15px;
+      }
+      .sample-article blockquote {
+        margin: 18px 0;
+        padding: 10px 16px;
+        border-left: 3px solid #1d9a77;
+        background: rgba(29, 154, 119, 0.06);
+      }
+    </style>
+  </head>
+  <body>
+    <article class="sample-article">
+      <div class="sample-tip">
+        提示：这是模拟目标网页正文。可直接用鼠标划选任意文字呼出真实划词浮层，或悬停/点击已有高亮，或使用右侧悬浮工具条。
+      </div>
+      <h1>Interoperable Context: 设计跨工具的本地知识架构</h1>
+      <p>
+        现代知识工作者的信息分散在网页文章、B 站技术讲座、播客逐字稿和本地 Markdown 笔记里。真正限制检索和思考效率的，往往不是模型能力，而是上下文的碎片化。
+      </p>
+      <h2>为什么传统书签工具会失效</h2>
+      <p>
+        传统收藏夹只保存一条 URL。三个月后回看时，你既不记得当时为什么收藏它，也找不到真正打动你的那两句话。更重要的是，网页原文可能失效或改版，而你在阅读时产生的追问没有沉淀下来。
+      </p>
+      <blockquote>
+        好的阅读标注系统应该像透明的玻璃层：平时不打扰阅读，需要回溯时能直接定位到原句、批注与当时的推理链。
+      </blockquote>
+      <h2>全媒介统一模型的三个原则</h2>
+      <p>
+        第一，锚点稳定：无论是网页 DOM 文本、视频字幕时间戳，还是整理后的 Markdown 段落，都能稳定映射到同一份页面记录。
+      </p>
+      <p>
+        第二，标注与追问合一：高亮不只是涂色，每一条批注都可以自然演进为一次与 AI 的深度问答线程，并在确认验收后沉淀为可复用的知识卡片。
+      </p>
+      <h2>视觉密度与交互克制</h2>
+      <p>
+        工具型界面的核心竞争力在于信息信噪比。高对比度文字、清晰的层级边界、克制的强调色，能够让用户在连续阅读两小时后依然保持专注，而不是被浮夸的装饰元素分散注意力。
+      </p>
+    </article>
+    <script type="module" src="./boot-ext.ts"></script>
+  </body>
+</html>

@@ -6,6 +6,7 @@
   "scripts": {
     "build": "tsc --noEmit && node scripts/build.mjs",
     "build:web": "node scripts/build-web.mjs",
+    "dev:gallery": "node scripts/dev-gallery.mjs",
     "sync-markdown": "node scripts/sync-markdown.mjs",
     "test": "vitest run",
     "test:browser": "node tests/native-sidepanel-browser.mjs",
