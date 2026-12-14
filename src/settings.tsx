@@ -30,7 +30,8 @@ function Settings() {
     [busy, setBusy] = useState(false),
     [dashboardOpenMode, setDashboardOpenMode] = useState<"window" | "tab">("window"),
     [directoryReady, setDirectoryReady] = useState(false),
-    [preview, setPreview] = useState<Entry | null>(null);
+    [preview, setPreview] = useState<Entry | null>(null),
+    [commands, setCommands] = useState<chrome.commands.Command[]>([]);
   const directory = useRef<FileSystemDirectoryHandle | undefined>(undefined);
   const directoryPermission = useRef<SafePermissionState | null>(null);
   async function run(fn: () => Promise<Library>) {
@@ -69,6 +70,13 @@ function Settings() {
       .then(setLib)
       .catch(() => {});
     void run(() => request({ type: "snapshot", refresh: true }));
+    const refreshCommands = () => {
+      if (chrome.commands?.getAll) {
+        void chrome.commands.getAll().then(setCommands).catch(() => {});
+      }
+    };
+    refreshCommands();
+    window.addEventListener("focus", refreshCommands);
     const listener = (m: { type: string }) => {
       if (m.type === "changed")
         request({ type: "snapshot" })
@@ -76,7 +84,10 @@ function Settings() {
           .catch(() => {});
     };
     chrome.runtime.onMessage.addListener(listener);
-    return () => chrome.runtime.onMessage.removeListener(listener);
+    return () => {
+      window.removeEventListener("focus", refreshCommands);
+      chrome.runtime.onMessage.removeListener(listener);
+    };
   }, []);
   async function maybeUseChildCollectionFolder(
     picked: FileSystemDirectoryHandle,
@@ -258,6 +269,63 @@ function Settings() {
                 void run(() => request({ type: "show-page-tools", tool: tool.id, enabled })); }} />
           </div>
         </div>)}
+      </section>
+      <section>
+        <h2>快捷键</h2>
+        <p>全局快捷键由 Chrome 扩展统一管理（可在视频全屏下生效）。点击下方按钮前往浏览器快捷键页自定义，修改后切回此页会自动刷新显示。</p>
+        <div className="shortcut-list">
+          {(commands.length
+            ? commands
+            : [
+                { name: "_execute_action", description: "打开 / 关闭侧边栏", shortcut: "" },
+                { name: "video-keyframe", description: "在视频当前时间快捷高亮当前句", shortcut: "" },
+              ]
+          ).map((cmd) => {
+            const label =
+              cmd.name === "_execute_action"
+                ? "打开 / 关闭侧边栏"
+                : cmd.name === "video-keyframe"
+                  ? "视频当前句快捷高亮"
+                  : cmd.description || cmd.name || "快捷键";
+            const desc =
+              cmd.name === "_execute_action"
+                ? "在任意网页一键展开或收起 LocalMark 侧边栏。"
+                : cmd.name === "video-keyframe"
+                  ? "在 B 站、YouTube、GDC Vault（含全屏模式）一键高亮当前句；无字幕时记为时间点。"
+                  : cmd.description || "";
+            return (
+              <div className="markdown-setting" key={cmd.name || label}>
+                <div>
+                  <label>{label}</label>
+                  {desc && <p>{desc}</p>}
+                </div>
+                <kbd className={`shortcut-kbd${cmd.shortcut ? "" : " unset"}`}>
+                  {cmd.shortcut || "未设置"}
+                </kbd>
+              </div>
+            );
+          })}
+          <div className="markdown-setting">
+            <div>
+              <label>定位 / 跟随当前字幕</label>
+              <p>在视频字幕浮层或全屏整理文字版中，点按立即定位到当前播放字幕，长按 1 秒开启或退出持续居中跟随（页面级快捷键，输入框内自动跳过）。</p>
+            </div>
+            <kbd className="shortcut-kbd">
+              {/Mac|iPhone|iPad|iPod/i.test(`${navigator.platform ?? ""} ${navigator.userAgent ?? ""}`) ? "Ctrl+G" : "Alt+G"}
+            </kbd>
+          </div>
+        </div>
+        <div className="actions" style={{ marginTop: 14 }}>
+          <button
+            type="button"
+            className="primary"
+            onClick={() => {
+              void chrome.tabs.create({ url: "chrome://extensions/shortcuts" }).catch((e) => setError(String(e)));
+            }}
+          >
+            在 Chrome 中修改快捷键
+          </button>
+        </div>
       </section>
       <TranscriptSettings />
       <VideoAiSettingsPanel />

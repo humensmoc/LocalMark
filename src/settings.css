@@ -116,6 +116,25 @@ select:focus-visible {
 }
 .transcript-setting { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-top: 16px; }
 .transcript-setting input { width: 90px; padding: 7px 10px; border: 1px solid #627086; border-radius: 6px; background: #141a22; color: inherit; font: inherit; }
+.shortcut-kbd {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 10px;
+  border-radius: 6px;
+  border: 1px solid #4e6076;
+  background: #0f151d;
+  color: #e6eef7;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+.shortcut-kbd.unset {
+  color: #8b9bb0;
+  font-weight: 400;
+  border-style: dashed;
+}
 .setting-switch {
   appearance: none;
   width: 44px;
