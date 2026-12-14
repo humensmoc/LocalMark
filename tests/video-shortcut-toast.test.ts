@@ -2,7 +2,13 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { resolveToastContainer, showVideoShortcutToast } from "../src/VideoTranscript";
+import {
+  isLocateShortcutDown,
+  isLocateShortcutRelease,
+  isMacPlatform,
+  resolveToastContainer,
+  showVideoShortcutToast,
+} from "../src/VideoTranscript";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -69,5 +75,40 @@ describe("video keyframe shortcut manifest & toast", () => {
 
     vi.advanceTimersByTime(2100);
     expect(document.getElementById("localmark-video-shortcut-toast")).toBeNull();
+  });
+});
+
+describe("video locate subtitle shortcut (Mac Ctrl+G / Win Alt+G)", () => {
+  it("detects macOS vs Windows platforms", () => {
+    expect(isMacPlatform({ platform: "MacIntel", userAgent: "Mozilla/5.0 (Macintosh)" })).toBe(true);
+    expect(isMacPlatform({ platform: "Win32", userAgent: "Mozilla/5.0 (Windows NT 10.0)" })).toBe(false);
+  });
+
+  it("matches Ctrl+G on macOS and rejects Option+G / Cmd+G / Shift+Ctrl+G / IME", () => {
+    const base = { code: "KeyG", key: "g", ctrlKey: false, altKey: false, metaKey: false, shiftKey: false, isComposing: false, keyCode: 71 };
+    expect(isLocateShortcutDown({ ...base, ctrlKey: true }, true)).toBe(true);
+    expect(isLocateShortcutDown({ ...base, altKey: true }, true)).toBe(false);
+    expect(isLocateShortcutDown({ ...base, metaKey: true }, true)).toBe(false);
+    expect(isLocateShortcutDown({ ...base, ctrlKey: true, shiftKey: true }, true)).toBe(false);
+    expect(isLocateShortcutDown({ ...base, ctrlKey: true, isComposing: true }, true)).toBe(false);
+    expect(isLocateShortcutDown({ ...base, ctrlKey: true, code: "KeyB", key: "b" }, true)).toBe(false);
+  });
+
+  it("matches Alt+G on Windows and rejects Ctrl+G / Meta+G", () => {
+    const base = { code: "KeyG", key: "g", ctrlKey: false, altKey: false, metaKey: false, shiftKey: false, isComposing: false, keyCode: 71 };
+    expect(isLocateShortcutDown({ ...base, altKey: true }, false)).toBe(true);
+    expect(isLocateShortcutDown({ ...base, ctrlKey: true }, false)).toBe(false);
+    expect(isLocateShortcutDown({ ...base, metaKey: true }, false)).toBe(false);
+    expect(isLocateShortcutDown({ ...base, altKey: true, shiftKey: true }, false)).toBe(false);
+  });
+
+  it("recognizes release of G or platform modifier key", () => {
+    expect(isLocateShortcutRelease({ code: "KeyG", key: "g" }, true)).toBe(true);
+    expect(isLocateShortcutRelease({ code: "ControlLeft", key: "Control" }, true)).toBe(true);
+    expect(isLocateShortcutRelease({ code: "AltLeft", key: "Alt" }, true)).toBe(false);
+
+    expect(isLocateShortcutRelease({ code: "KeyG", key: "g" }, false)).toBe(true);
+    expect(isLocateShortcutRelease({ code: "AltLeft", key: "Alt" }, false)).toBe(true);
+    expect(isLocateShortcutRelease({ code: "ControlLeft", key: "Control" }, false)).toBe(false);
   });
 });

@@ -4,13 +4,75 @@
 
 ## 阅读说明
 
-- 当前核对版本：**0.4.8**。package、lock 顶层/根包及 public/dist manifest 一致，构建版本为 0.4.8。重新加载扩展并刷新网页后应核对侧栏底部版本 0.4.8；本地验证不代表用户当前页面已更新。
+- 当前核对版本：**0.4.11**。package、lock 顶层/根包及 public/dist manifest 一致，构建版本为 0.4.11。重新加载扩展并刷新网页后应核对侧栏底部版本 0.4.11；本地验证不代表用户当前页面已更新。
 - 早期使用 `1.0.0`—`1.0.10`，2026-09-17 明确尚未正式发布，纠正为 `0.1.10`，之后使用 `0.x.y`。以下保留真实旧编号，按演进时间倒序，而非按主版本数值排序。
 - 历史依据为 Codex 对话、当前仓库 Git 历史及 [TESTING.md](TESTING.md)。下文“历史验证”仅转述当时记录，本次建档没有重新运行产品测试。对话来源编号见文末。
 - `0.2.9`、`0.2.18` 是可确认的中间构建；`0.2.19` 已交付卡片调整，但翻译功能最终以 `0.2.21` 整合交付。不能把版本递增次数等同于独立发布次数。
 - 每版写明实际改动、验证和限制。无插件功能改动的讨论、文档调整与排查，在当前版本的“会话补充”中按回合追加；待办不计作已实现功能。
 
 ## 0.4 系列：全媒介闭环与文档版本化
+
+### 0.4.11 · 2026-12-13 · 视频字幕定位与持续跟随快捷键（Mac Ctrl+G / Win Alt+G）
+
+- 原因：用户高频使用视频字幕面板「定位当前播放字幕」功能，并确认采用「Mac `Ctrl+G` / Windows `Alt+G` + 路径 A（页面级 `keydown`/`keyup` 监听）」方案，保留与定位按钮一致的点按立即定位、长按 1 秒开启/退出持续居中跟随手感。
+- 新增与改动：
+  - **页面级定位/跟随快捷键（`src/VideoTranscript.tsx`）**：
+    - 新增 `isMacPlatform`、`isLocateShortcutDown`、`isLocateShortcutRelease` 与 `LOCATE_HOLD_MS = 1000`；在字幕面板展开且有字幕时，于捕获阶段监听 `keydown`/`keyup` 与 `window.blur`（输入框/可编辑区域与 IME 组合态自动跳过）。
+    - 点按立即调用 `locatePlaybackCue`（同时兼容「时间轴字幕」与「整理文字版」）；长按 1 秒复用 `startLocateHold` 同步驱动按钮 1 秒进度环动画、切换 `following` 持续居中模式，并弹出轻提示（「已开启持续居中跟随」/「已退出持续居中跟随」）。
+    - 定位按钮 `aria-keyshortcuts` 与悬浮提示文案同步展示当前平台键位（`Ctrl+G` / `Alt+G`）。
+  - **设置页快捷键展示（`src/settings.tsx`）**：在「快捷键」列表补充「定位 / 跟随当前字幕」条目，按当前系统展示 `Ctrl+G` 或 `Alt+G` 并注明点按/长按与输入框跳过规则。
+  - **测试（`tests/video-shortcut-toast.test.ts`）**：新增 4 项单测，覆盖平台判定、Mac `Ctrl+G` / Win `Alt+G` 精确匹配及冲突键/IME 拦截、松开键位识别。
+- 从 `0.4.10` 递增至 `0.4.11`，同步 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json`，重建 `dist`。
+- 验证：Vitest **42 个文件、345 项全部通过**；`npm run build`（含 `tsc --noEmit`）通过，`dist/manifest.json` 为 `0.4.11`。
+- 未验证：用户需手动在 `chrome://extensions` 重新加载扩展并刷新视频网页与设置页，核对侧边栏底部及视频浮层版本号为 `v0.4.11` 后现场验证 `Ctrl+G`（Mac）/ `Alt+G`（Win）点按定位与长按 1 秒切换持续跟随效果。
+
+#### 会话补充
+
+- 2026-12-14 · `inspect-local-diff-commit-split`：按用户要求盘点 `v0.4.8`（`d7abe91`）之后本地工作区未提交的 `0.4.9`–`0.4.11` 全部改动（30 个已修改/删除文件、9 个未跟踪文件），给出按功能边界与文件级边界拆分的提交建议（标准 5–6 个文件级无冲突 commit 方案，或按 `0.4.9`/`0.4.10`/`0.4.11` 细拆为 7 个 commit 的 hunk 级方案），尚未执行 `git commit`。核对 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json`、`dist/manifest.json` 均为 `0.4.11`，本轮无插件功能改动，未重建 `dist`。
+- 2026-12-14 · `refine-commit-split-no-separate-release-docs`：用户明确不要把版本升级产物（`dist/`、版本文件）与 `Progression.md` 演进记录单独拆 commit，要求并入功能 commit。据此调整为 3 个功能 commit 方案（将 `v0.4.11` 版本文件、`dist/` 与 `Progression.md` 统一并入最后一个视频功能 commit），待用户确认后执行提交。核对版本源均为 `0.4.11`，本轮无插件功能改动，未重建 `dist`。
+- 2026-12-14 · `split-commit-0.4.9-0.4.11-and-push`：按用户确认的 3 个纯功能 commit 方案执行拆分提交并推送至 `origin/master`：①`e7c5793`（`feat(reader)`：统一侧边栏与仪表盘卡片打开规则）；②`441477b`（`feat(settings)`：新增设置页快捷键展示区块与 Chrome 快捷键入口）；③本提交（`feat(video)`：修复全屏字号缩放、统一快捷高亮与整理稿同步、新增全屏进度条/内联批注与定位快捷键，合并 `v0.4.11` 版本文件、`dist/` 构建产物及 `Progression.md` 演进记录）。核对版本源均为 `0.4.11`，本轮无插件功能改动，未重建 `dist`。
+
+### 0.4.10 · 2026-12-12 · 卡片打开规则统一、设置页快捷键入口、快捷高亮整理稿同步与全屏进度条/内联批注
+
+- 原因：用户反馈四项体验问题与增强需求：①侧边栏与仪表盘点击视频/播客卡片会强制跳转 LocalMark 服务器文档页（即使未保存整理稿）而非打开原网页或仅切换右侧详情；②希望在设置页查看并进入扩展快捷键配置；③`Option+B` / 书签按钮在有字幕时本质为“快捷高亮当前句”，希望统一为普通高亮并同步高亮在 AI 整理文字版与云端文章快照中；④希望视频浮层全屏「整理文字版」补齐类网页阅读器的左侧阅读进度条+彩色高亮圆点导航栏，以及段落下方内联批注卡片。
+- 新增与改动：
+  - **三端卡片打开规则统一（`src/model.ts`、`src/sidepanel.tsx`、`src/dashboard.tsx`）**：
+    - `resolvePageOpenUrl` 仅对 `markdown_doc` 强制跳转 `${base}/doc/<id>`；网页/视频/播客默认返回原网页 `page.url`，仅当 `webOpenMode === "reader"` 且 `page.article?.markdown` 存在时才跳转服务器阅读器，无整理稿/全文时强制回退原网页。
+    - 侧边栏切换开关更名为 `打开：原网页` / `打开：阅读器`，对全部类型生效；仪表盘列表点击卡片统一只选中右侧详情，右侧详情顶栏并排提供「打开原网页」与「阅读器查看」按钮。
+  - **设置页快捷键卡片（`src/settings.tsx`、`src/settings.css`）**：新增「快捷键」区块，调用 `chrome.commands.getAll()` 展示当前生效键位（窗口重新聚焦时自动刷新），并提供一键按钮打开 `chrome://extensions/shortcuts`。
+  - **统一快捷高亮与整理稿/云端映射（`src/video-ai.ts`、`src/VideoTranscript.tsx`）**：
+    - `quickSave("keyframe")` 在有字幕时直接存为 `kind: "subtitle"`（普通高亮当前句），无字幕时退化为 `kind: "keyframe"`；Toast 与按钮提示同步更新为「快捷高亮当前句」。
+    - 新增 `resolveTimeMarkInCleanedSentences` 与 `resolveCleanedMarksByParagraph`：对时间轴 `subtitle` 标注与历史 `keyframe` 采用「时间戳比例映射 + 中文局部 ±1 段 bigram 语义微调」（跨语种或无字幕自动回退时间比例句），在「整理文字版」统一按普通高亮渲染，并同步内联进 `buildVideoArticleSnapshot` 云端 Markdown 快照（`==高亮==` 与 `> [!note]` 块）。
+  - **全屏整理文字版左侧进度条导航与内联批注卡片（`src/VideoTranscript.tsx`、`src/video-transcript.css`）**：
+    - 全屏「整理文字版」左侧新增 `.cleaned-timeline-rail`（实时阅读进度填充 + 按高亮颜色与文档纵向比例分布的圆点，悬停预览、点击平滑跳转）；
+    - 正文段落下方新增 `.cleaned-inline-notes` / `.cleaned-inline-note`（复刻网页阅读器左色条批注卡片，字号随 `--zoom-scale` 同步缩放，点击直接打开编辑弹窗）；
+    - 同步用 `useMemo` 稳定 `marks` 引用并在 `useEffect` 早退分支做幂等更新，避免整理稿未激活时触发重渲染循环。
+  - **测试（`tests/multi-source-reader.test.ts`、`tests/video-cleaned-marks-and-fullscreen.test.ts`）**：更新 `resolvePageOpenUrl` 断言，新增 5 项单测覆盖中文局部语义微调、跨语种回退、联合解析、云端快照内联及全屏进度条/内联批注样式。
+- 从 `0.4.9` 递增至 `0.4.10`，同步 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json`，重建 `dist`。
+- 验证：Vitest **42 个文件、341 项全部通过**；`npm run build`（含 `tsc --noEmit`）通过，`dist/manifest.json` 为 `0.4.10`。
+- 未验证：用户需手动在 `chrome://extensions` 重新加载扩展并刷新视频网页/侧边栏/仪表盘，核对侧边栏底部及视频浮层版本号为 `v0.4.10` 后现场验证上述四项交互与全屏视觉效果。
+
+#### 会话补充
+
+- 2026-12-12 · `video-locate-subtitle-shortcut-options`：按用户需求（仅调研选型、暂不实现）核对视频浮层「定位当前播放字幕」按钮（`src/VideoTranscript.tsx`，当前支持单击定位、长按 1 秒切换持续居中跟随）与现有扩展快捷键（`public/manifest.json` 已占 `Ctrl/Cmd+B` 开关侧栏、`Alt/Option+B` 快捷高亮当前句）后，梳理两项关键方案结论：①机制边界——Chrome 的 `chrome.commands` API 无 `keyup` 事件，无法原生区分点按与长按，若要保留“点按/长按”需走页面级 `keydown`/`keyup`（按 `event.code` 匹配并避开输入框，支持普通与全屏字幕页但不进 `chrome://extensions/shortcuts` 且不穿透跨源 iframe）；若要沿用 `chrome.commands` 同体系则需改用“单击/快速双击”或拆分双命令（当前剩余 2 个默认键位名额）；②跨 Win/Mac 且避开浏览器及 B 站/YouTube/GDC 冲突的 `Alt/Option` 键族候选为 `Alt/Option+G`（首推，Go/跟随，紧邻 `B` 适合纯左手操作）、`Alt/Option+C`（Center/Current，底排纯左手）与 `Alt/Option+L`（Locate，语义直观但在右手区）。状态为待用户拍板键位与机制、未实施。核对 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json`、`dist/manifest.json` 均为 `0.4.10`，本轮无插件功能改动，未重建 `dist`。
+
+### 0.4.9 · 2026-12-12 · 修复视频全屏浮层文字缩放（A- / A+）无效
+
+- 原因：用户反馈在 B 站全屏浮层「整理文字版」（`v0.4.8`）点击右上角 `A-` / `A+` 缩放按钮无效。此前仅在 `.transcript.fullscreen .body` 设置了 `font-size: var(--zoom, 100%)`，而内部正文、标题、说话人、时间戳等选择器均硬编码了固定 `px` 字号，阻断了继承。
+- 新增与改动：
+  - **缩放比例变量（`src/VideoTranscript.tsx`）**：全屏面板内联样式在保留 `--zoom: ${zoomPct}%` 的同时新增 `--zoom-scale: String(zoomPct / 100)`。
+  - **按比例缩放排版字号（`src/video-transcript.css`）**：将 `.subtitle-paragraph`、`.paragraph-time`、`.message`、`.video-point-heading`、`.video-point-quote`/`.video-point-note`、`.cleaned-heading`、`.cleaned-h2`、`.cleaned-h3`、`.cleaned-speaker`、`.cleaned-list`、`.cleaned-toc-time` 的字号统一改为 `calc(<原字号>px * var(--zoom-scale, 1))`，非全屏时默认因子为 `1` 保持原样，全屏时「时间轴字幕」与「整理文字版」所有正文/标题/时间戳同步缩放。
+  - **测试（`tests/video-fullscreen-zoom.test.ts`）**：新增 2 项回归单测，校验 `--zoom-scale` 注入及上述排版规则均随 `--zoom-scale` 缩放。
+- 从 `0.4.8` 递增至 `0.4.9`，同步 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json`，重建 `dist`。
+- 验证：Vitest **41 个文件、336 项全部通过**；`npm run build`（含 `tsc --noEmit`）通过，`dist/manifest.json` 为 `0.4.9`。
+- 未验证：用户需手动在浏览器 `chrome://extensions` 重新加载扩展并刷新视频网页（当前环境无法直接操作用户本机 Chrome 扩展页），核对右下角版本号为 `v0.4.9` 后现场验证全屏 `A-` / `A+` 缩放效果。
+
+#### 会话补充
+
+- 2026-12-12 · `cleaned-list-selection-root-cause`：按用户截图反馈（B 站全屏「整理文字版」`v0.4.9`，选中「核心观点」列表中的加粗句「叙事核心从“旁观他人纠葛”转向“杰洛特自己的故事”」后划词标注异常/不弹浮层）做只读排查。定位根因：①`parseCleanedParagraphs`（`src/video-ai.ts`）将无序列表块识别为 `kind: "list"`；②`VideoTranscript.tsx` 将 `p.kind === "list"` 渲染为 `<ul className="cleaned-list"><li>...</li></ul>`，未包裹 `.cleaned-para[data-para-index]` 与 `.cleaned-text`，也未接入 `renderCleanedParagraphText` 高亮渲染；③`extractCleanedSelectionSegments`（`src/video-ai.ts` 第 384 行）显式跳过 `p.heading || p.kind === "speaker" || p.kind === "divider" || p.kind === "list"`，导致选区返回空数组、`handleCleanedSelectionEnd` 直接静默返回。已向用户说明原因并确认是否需要为列表项补充划词标注支持（同时确认该操作不会留下错误监听状态影响下方普通正文段落）。核对 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json`、`dist/manifest.json` 均为 `0.4.9`，本轮无插件功能改动，未重建 `dist`。
+- 2026-12-12 · `subtitle-source-url-explanation`：解答用户截图提问（LocalMark 字幕来源弹窗中红框标出的 `aisubtitle.hdslb.com/bfs/ai_subtitle/prod/...` 是什么）。核对 `src/VideoTranscript.tsx`（`lm-transcript-source` 弹窗渲染 `data.details`）并说明其为 B 站官方 CDN（`hdslb.com` / BFS）存放该视频 AI 自动生成字幕 JSON 的原始地址，表明本次字幕直接取自 B 站播放器响应而非自建 ASR。核对 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json`、`dist/manifest.json` 均为 `0.4.9`，本轮无插件功能改动，未重建 `dist`。
+- 2026-12-12 · `card-open-url-and-keyframe-cleaned-highlight-plan`：按用户反馈做只读排查并整理方案（未改动源码）：①卡片点击跳转 LocalMark 服务器文档页根因：`resolvePageOpenUrl`（`src/model.ts`）对所有 `inferPageSourceType(page) !== "web"` 的条目（视频 `bilibili/youtube/gdcvault` 及带 `videoMarks` 页面、播客 `小宇宙/机核/Apple Podcasts`、手写/AI `markdown_doc`）只要 `cloudServerUrl` 非空（含默认值）即强制返回 `${base}/doc/<page.id>`，且不校验 `article.markdown` 是否存在、也不受侧栏「网页：原网页/阅读器」开关控制；受影响入口包括侧边栏「最近/标签」列表（`src/sidepanel.tsx`）和仪表盘「全部网页」列表（`src/dashboard.tsx`，非 web 卡片除选中详情外还会直接新开服务器文档页；普通网页仅在侧栏切换为「阅读器」且已保存全文时跳转）。②`Option+B` 关键帧未在 AI 整理文字版高亮根因：`quickSave("keyframe")` 保存的 `VideoMark` 绑定的是原始字幕 `trackId`，而 `VideoTranscript.tsx` 的整理文字版渲染（`articleMarks`）和 `buildVideoArticleSnapshot` 均仅过滤 `trackId === "deepseek-article"`。已给出两层落地设计方案（复用现有 `buildCleanedSentences`/`activeCleanedSentenceId` 按时间戳映射句级高亮 + 书签徽标与交互 + 可选同语种局部文本微调 + 云端快照内联），状态为待确认、未实施。核对 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json`、`dist/manifest.json` 均为 `0.4.9`，本轮无插件功能改动，未重建 `dist`。
+- 2026-12-12 · `refine-card-open-keyframe-and-fullscreen-plan`：承接上一轮，按用户逐条反馈与网页阅读器截图更新整体修改方案（仍为纯讨论/方案整理，未改动源码）：①明确卡片打开规则：侧边栏「原网页 / 阅读器」开关改为对网页/视频/播客全部生效（默认打开原网页，无正文快照时强制回退原网页，`markdown_doc` 仍进阅读器；侧边栏当前页保留「阅读器查看」按钮），仪表盘点击卡片统一只切换右侧详情并由右侧并排提供「打开原网页 / 阅读器查看」按钮，网页端维持仅跳站内阅读器；②解答插件设置页配置快捷键边界：Chrome 限制扩展不能直接修改 `manifest.commands`（`Alt+B`/`Option+B` 与开关侧栏），但可在 `src/settings.tsx` 通过 `chrome.commands.getAll()` 展示当前生效键位并提供一键跳转 `chrome://extensions/shortcuts`；③澄清 `Option+B` 数据存储与定位：`keyframe` 与 `subtitle` 同存 `page.videoMarks`，可按用户判断将其统一视为“快捷高亮当前句”（有字幕时作为统一高亮渲染、无字幕时退化为时间点），并通俗解释了「基础时间映射」「中文局部语义微调」「云端文章快照同步」三项概念；④纳入用户对照截图提出的新需求：在视频浮层全屏「整理文字版」（`src/VideoTranscript.tsx`）补齐类网页阅读器的左侧阅读进度条+彩色高亮圆点导航栏，以及段落下方带左色条的内联批注卡片（`.article-callout` 风格）。核对 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json`、`dist/manifest.json` 均为 `0.4.9`，本轮无插件功能改动，未重建 `dist`。
 
 ### 0.4.8 · 2026-12-09 · 视频全屏快捷打标（Alt+B / Option+B）与全屏轻提示
 
@@ -32,6 +94,7 @@
 - 2026-12-09 · `server-audio-backup-check`：按用户提问只读排查服务端音频上传与备份现状。核实源码（`server/app/services/asr.py`、`server/app/services/podcast.py`、`server/app/services/media.py`、`server/scripts/backup.py`）确认：服务端对所有上传或下载的音频均写入 `/tmp/localmark-asr*` 临时目录，识别结束（成功或失败）即在 `finally` 中删除；`media/` 仅存图片，每日定时备份仅覆盖 `localmark.sqlite3` 与 `media/`，设计上不保留也不备份音频文件。实查 `liserverlite` 确认 `/opt/apps/localmark-data` 与 `backups/` 中无音频备份；`/tmp/` 下除 12-09 01:48 的 `localmark-asr-upload-sux4o3c_`（305 MB，疑似进行中任务）外，尚有 3 个 12-07/12-08 因服务中断残留的 `localmark-asr-*` 目录（合计约 663 MB）。核对 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json`、`dist/manifest.json` 均为 `0.4.8`，无插件功能改动，未重建 `dist`。
 - 2026-12-09 · `server-audio-playback-feasibility`：用户进一步询问能否在服务端直接播放音频并在网页阅读器中按时间戳跳转。实查 `liserverlite` 磁盘剩余 7.2 GB（49G 已用 40G / 85%），核对 `web/src/ArticleMarkdown.tsx` 与 `DocumentReader.tsx` 现状后给出可行性评估：技术上可行（后端提供带 Cookie 鉴权且支持 HTTP `Range` 的音频流接口 + `ffmpeg` 压制低码率人声如 32 kbps AAC/Opus，前端吸底 `<audio>` 播放器联动章节/逐字稿/关键帧时间戳跳转）；核心约束在于服务器剩余空间有限，建议播客优先复用公开直链、仅对 B 站等带签名过期音频落盘压缩，并独立于 `backups/` 存储且设置容量上限或迁移对象存储。本轮为纯讨论，未实施，无插件功能改动，未重建 `dist`。
 - 2026-12-09 · `split-commit-0.4.7-0.4.8-and-push`：按用户要求将未提交的 0.4.7–0.4.8 改动按功能拆分为 4 个提交并推送至 `origin/master`：`405cda5`（B 站充电/付费视频浏览器端鉴权拉流与分片上传 ASR）、`c80cf10`（视频全屏快捷打标 Alt+B/Option+B 与全屏轻提示）、`5955fbc`（升级至 v0.4.8 并重建扩展构建产物）及本条 `Progression.md` 文档提交。核对 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json`、`dist/manifest.json` 均为 `0.4.8`，本轮无插件功能改动，未重建 `dist`。
+- 2026-12-12 · `video-fullscreen-zoom-root-cause`：按用户截图反馈（页面实显 `v0.4.8`，全屏整理文字版顶部 `A- 100% A+` 缩放无效）做只读排查。定位根因：`src/VideoTranscript.tsx` 全屏时将 `--zoom: ${zoomPct}%` 写在 `.transcript.fullscreen` 上，`src/video-transcript.css` 仅在 `.transcript.fullscreen .body` 设置了 `font-size: var(--zoom, 100%)`，但 `.body` 内部正文与标题节点均使用固定 `px` 覆盖了字号（`.subtitle-paragraph` 13px、`.cleaned-h2` 15px、`.cleaned-heading`/`.cleaned-h3` 14px、`.cleaned-speaker` 13px、`.paragraph-time`/`.cleaned-toc-time` 12px），阻断了字号继承，导致时间轴字幕与整理文字版点击 `A-`/`A+` 时只有百分比文字变化而正文不缩放（仅无硬编码字号的 `.cleaned-list` 会受影响）。已向用户说明原因并提出用缩放因子或相对单位修复的方案，待用户确认是否立即修复。核对 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json`、`dist/manifest.json` 均为 `0.4.8`，本轮无插件功能改动，未重建 `dist`。
 
 ### 0.4.7 · 2026-12-09 · B 站充电/付费视频支持浏览器端带鉴权拉取音频并分片上传至服务端 ASR
 

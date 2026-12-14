@@ -356,6 +356,166 @@ export function activeCleanedSentenceId(
   return fallback;
 }
 
+function normalizeMatchChars(text: string): string {
+  return text.toLowerCase().replace(/[^\u4e00-\u9fff0-9a-z]/g, "");
+}
+
+function extractBigrams(normalized: string): Set<string> {
+  const grams = new Set<string>();
+  for (let i = 0; i < normalized.length - 1; i++) {
+    grams.add(normalized.slice(i, i + 2));
+  }
+  return grams;
+}
+
+function scoreLocalTextMatch(sourceText: string, candidateText: string): { hits: number; recall: number } {
+  const srcNorm = normalizeMatchChars(sourceText);
+  const cjkCount = (srcNorm.match(/[\u4e00-\u9fff]/g) ?? []).length;
+  if (cjkCount < 4) return { hits: 0, recall: 0 };
+  const candNorm = normalizeMatchChars(candidateText);
+  if (candNorm.length < 2) return { hits: 0, recall: 0 };
+  const srcGrams = extractBigrams(srcNorm);
+  const candGrams = extractBigrams(candNorm);
+  if (!srcGrams.size || !candGrams.size) return { hits: 0, recall: 0 };
+  let hits = 0;
+  for (const g of srcGrams) {
+    if (candGrams.has(g)) hits += 1;
+  }
+  const denom = Math.min(srcGrams.size, candGrams.size);
+  return { hits, recall: denom > 0 ? hits / denom : 0 };
+}
+
+export type ResolvedCleanedMark = {
+  mark: VideoMark;
+  paragraphIndex: number;
+  start: number;
+  end: number;
+  isLastSegment: boolean;
+  sentenceId?: string;
+};
+
+/**
+ * Map a timeline mark (`subtitle` or legacy `keyframe` not created directly on
+ * `deepseek-article`) to the best-matching `CleanedSentence` using timestamp
+ * interpolation plus optional Chinese local bigram refinement within +/- 1 paragraph.
+ */
+export function resolveTimeMarkInCleanedSentences(
+  sentenceMap: Map<number, CleanedSentence[]>,
+  mark: VideoMark,
+): { paragraphIndex: number; start: number; end: number; sentenceId: string } | null {
+  if (!Number.isFinite(mark.time) || mark.time < 0 || sentenceMap.size === 0) return null;
+  const timedParagraphIndices = [...sentenceMap.keys()].sort((a, b) => a - b);
+  let baseSentence: CleanedSentence | null = null;
+  let firstSentence: CleanedSentence | null = null;
+  let lastBefore: CleanedSentence | null = null;
+
+  for (const pIdx of timedParagraphIndices) {
+    const list = sentenceMap.get(pIdx) ?? [];
+    for (const s of list) {
+      if (!firstSentence) firstSentence = s;
+      if (mark.time >= s.start && mark.time < s.end) {
+        baseSentence = s;
+        break;
+      }
+      if (mark.time >= s.start) {
+        lastBefore = s;
+      }
+    }
+    if (baseSentence) break;
+  }
+
+  const chosen = baseSentence ?? lastBefore ?? firstSentence;
+  if (!chosen) return null;
+
+  const sourceText = mark.text.trim();
+  if (sourceText) {
+    const pos = timedParagraphIndices.indexOf(chosen.paragraphIndex);
+    const nearbyIndices = timedParagraphIndices.slice(Math.max(0, pos - 1), pos + 2);
+    const baseScore = scoreLocalTextMatch(sourceText, chosen.text);
+    let bestSentence = chosen;
+    let bestScore = baseScore;
+    for (const pIdx of nearbyIndices) {
+      for (const cand of sentenceMap.get(pIdx) ?? []) {
+        const sc = scoreLocalTextMatch(sourceText, cand.text);
+        if (
+          sc.hits >= 2 &&
+          sc.recall >= 0.25 &&
+          (sc.recall > bestScore.recall + 0.05 ||
+            (Math.abs(sc.recall - bestScore.recall) <= 0.05 && sc.hits > bestScore.hits))
+        ) {
+          bestScore = sc;
+          bestSentence = cand;
+        }
+      }
+    }
+    return {
+      paragraphIndex: bestSentence.paragraphIndex,
+      start: bestSentence.offsetInParagraph,
+      end: bestSentence.offsetInParagraph + bestSentence.text.length,
+      sentenceId: bestSentence.id,
+    };
+  }
+
+  return {
+    paragraphIndex: chosen.paragraphIndex,
+    start: chosen.offsetInParagraph,
+    end: chosen.offsetInParagraph + chosen.text.length,
+    sentenceId: chosen.id,
+  };
+}
+
+/**
+ * Resolve all marks visible in cleaned-article mode (both direct `deepseek-article`
+ * marks and timeline `subtitle` / `keyframe` marks mapped onto cleaned sentences).
+ */
+export function resolveCleanedMarksByParagraph(
+  paragraphs: CleanedParagraph[],
+  sentenceMap: Map<number, CleanedSentence[]>,
+  marks: VideoMark[],
+): Map<number, ResolvedCleanedMark[]> {
+  const byParagraph = new Map<number, ResolvedCleanedMark[]>();
+  const push = (item: ResolvedCleanedMark) => {
+    const list = byParagraph.get(item.paragraphIndex) ?? [];
+    list.push(item);
+    byParagraph.set(item.paragraphIndex, list);
+  };
+
+  for (const mark of marks) {
+    if (mark.trackId === "deepseek-article") {
+      for (const p of paragraphs) {
+        if (p.heading || p.kind === "speaker" || p.kind === "divider" || p.kind === "list") continue;
+        const resolved = resolveArticleMarkInParagraph(p, mark);
+        if (resolved) {
+          push({
+            mark,
+            paragraphIndex: p.index,
+            start: resolved.start,
+            end: resolved.end,
+            isLastSegment: resolved.isLastSegment,
+          });
+        }
+      }
+    } else if (mark.kind === "subtitle" || mark.kind === "keyframe") {
+      const mapped = resolveTimeMarkInCleanedSentences(sentenceMap, mark);
+      if (mapped) {
+        push({
+          mark,
+          paragraphIndex: mapped.paragraphIndex,
+          start: mapped.start,
+          end: mapped.end,
+          isLastSegment: true,
+          sentenceId: mapped.sentenceId,
+        });
+      }
+    }
+  }
+
+  for (const list of byParagraph.values()) {
+    list.sort((a, b) => a.start - b.start || a.mark.time - b.mark.time);
+  }
+  return byParagraph;
+}
+
 function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
@@ -531,9 +691,24 @@ export function buildVideoArticleSnapshot(options: {
   marks?: VideoMark[];
 }): ArticleSnapshot {
   const paragraphs = parseCleanedParagraphs(options.cleanedMarkdown);
-  const marks = (options.marks ?? []).filter((m) => m.text.trim() || m.note.trim());
+  const sentenceMap = buildCleanedSentences(paragraphs);
+  const marks = (options.marks ?? []).filter((m) => m.text.trim() || m.note.trim() || m.kind === "keyframe");
   const articleMarks = marks.filter((m) => m.trackId === "deepseek-article");
-  const subtitleMarks = marks.filter((m) => m.trackId !== "deepseek-article");
+  const timelineHighlightMarks = marks.filter(
+    (m) => m.trackId !== "deepseek-article" && (m.kind === "subtitle" || m.kind === "keyframe"),
+  );
+  const otherMarks = marks.filter(
+    (m) => m.trackId !== "deepseek-article" && m.kind !== "subtitle" && m.kind !== "keyframe",
+  );
+  const resolvedTimelineByPara = new Map<number, Array<{ mark: VideoMark; start: number; end: number }>>();
+  for (const m of timelineHighlightMarks) {
+    const mapped = resolveTimeMarkInCleanedSentences(sentenceMap, m);
+    if (mapped) {
+      const list = resolvedTimelineByPara.get(mapped.paragraphIndex) ?? [];
+      list.push({ mark: m, start: mapped.start, end: mapped.end });
+      resolvedTimelineByPara.set(mapped.paragraphIndex, list);
+    }
+  }
   const usedMarkIds = new Set<string>();
   const matchedMarkIds = new Set<string>();
   const lines: string[] = [];
@@ -583,6 +758,21 @@ export function buildVideoArticleSnapshot(options: {
           usedMarkIds.add(mark.id);
         }
       }
+
+      for (const item of resolvedTimelineByPara.get(p.index) ?? []) {
+        const { mark, start, end } = item;
+        if (usedMarkIds.has(mark.id)) continue;
+        const seg = p.text.slice(start, end);
+        if (seg && body.includes(seg)) {
+          const alreadyHighlighted = body.includes(`==${seg}==`);
+          if (!alreadyHighlighted) {
+            body = body.replace(new RegExp(escapeRegExp(seg)), `==${seg}==`);
+          }
+          if (mark.note.trim()) attachedNotes.push(mark.note.trim());
+          matchedMarkIds.add(mark.id);
+          usedMarkIds.add(mark.id);
+        }
+      }
     }
 
     if (p.heading) {
@@ -610,7 +800,8 @@ export function buildVideoArticleSnapshot(options: {
   }
 
   const remainingArticleMarks = articleMarks.filter((m) => !matchedMarkIds.has(m.id));
-  const preservedMarks = [...subtitleMarks, ...remainingArticleMarks];
+  const remainingTimelineMarks = timelineHighlightMarks.filter((m) => !matchedMarkIds.has(m.id));
+  const preservedMarks = [...otherMarks, ...remainingTimelineMarks, ...remainingArticleMarks];
   if (preservedMarks.length) {
     lines.push("## 原字幕摘录与批注");
     for (const m of preservedMarks) {

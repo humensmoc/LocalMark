@@ -30,7 +30,7 @@ import {
   extractCleanedSelectionSegments,
   parseCleanedParagraphs,
   parseTimestampTag,
-  resolveArticleMarkInParagraph,
+  resolveCleanedMarksByParagraph,
   type CleanedParagraph,
   type CleanedSentence,
   type VideoArticleDraft,
@@ -121,6 +121,9 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
     locateHoldTimer = useRef<ReturnType<typeof setTimeout> | null>(null),
     locatePointer = useRef<number | null>(null),
     suppressLocateClick = useRef(false),
+    locateShortcutActive = useRef(false),
+    followingRef = useRef(following),
+    locatePlaybackCueRef = useRef<() => Promise<void>>(async () => {}),
     draftInput = useRef<HTMLTextAreaElement>(null),
     composerRef = useRef<HTMLDivElement>(null),
     panelRef = useRef<HTMLElement>(null),
@@ -134,9 +137,8 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
     }
     return map;
   }, [pageThreads]);
-  const marks = videoMarksForPage(page, target.key);
+  const marks = useMemo(() => videoMarksForPage(page, target.key), [page, target.key]);
   const subtitleMarks = marks.filter((m) => m.trackId !== "deepseek-article");
-  const articleMarks = marks.filter((m) => m.trackId === "deepseek-article");
   const hasTranscript = !!data?.cues.length && !error && !busy;
   const cleanedMarkdown = draftArticle?.markdown || page?.article?.markdown || "";
   const cleanedParagraphs = useMemo(
@@ -147,19 +149,28 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
     () => buildCleanedSentences(cleanedParagraphs, data?.cues.at(-1)?.end),
     [cleanedParagraphs, data],
   );
+  const cleanedMarksByParagraph = useMemo(
+    () => resolveCleanedMarksByParagraph(cleanedParagraphs, cleanedSentenceMap, marks),
+    [cleanedParagraphs, cleanedSentenceMap, marks],
+  );
+  const [articleProgress, setArticleProgress] = useState(0);
+  const [articleRailDots, setArticleRailDots] = useState<
+    Array<{ id: string; paragraphIndex: number; topPct: number; color: string; title: string; mark: VideoMark }>
+  >([]);
   const activeCleanedId = useMemo(
     () => (viewMode === "article" && cleanedParagraphs.length ? activeCleanedSentenceId(cleanedSentenceMap, playbackTime) : null),
     [viewMode, cleanedParagraphs.length, cleanedSentenceMap, playbackTime],
   );
   const dataRef = useRef<Transcript | null>(null);
   dataRef.current = data;
+  followingRef.current = following;
   function stopLocateHold() {
     if (locateHoldTimer.current !== null) clearTimeout(locateHoldTimer.current);
     locateHoldTimer.current = null;
     locatePointer.current = null;
     setHoldingLocate(false);
   }
-  function startLocateHold() {
+  function startLocateHold(options?: { fromShortcut?: boolean }) {
     if (locateHoldTimer.current !== null) return;
     suppressLocateClick.current = false;
     setHoldingLocate(true);
@@ -167,8 +178,13 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
       locateHoldTimer.current = null;
       suppressLocateClick.current = true;
       setHoldingLocate(false);
-      setFollowing(value => !value);
-    }, 1000);
+      const next = !followingRef.current;
+      followingRef.current = next;
+      setFollowing(next);
+      if (options?.fromShortcut) {
+        showVideoShortcutToast(next ? "已开启持续居中跟随" : "已退出持续居中跟随");
+      }
+    }, LOCATE_HOLD_MS);
   }
   useEffect(() => () => {
     if (locateHoldTimer.current !== null) clearTimeout(locateHoldTimer.current);
@@ -579,6 +595,54 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
     return () => document.removeEventListener("keydown", focusQuickInput, true);
   }, [collapsed, draft]);
   useEffect(() => {
+    const canLocate = !collapsed && !busy && !!data?.cues.length;
+    if (!canLocate) {
+      if (locateShortcutActive.current) {
+        locateShortcutActive.current = false;
+        suppressLocateClick.current = false;
+        stopLocateHold();
+      }
+      return;
+    }
+    const mac = isMacPlatform();
+    const isEditableEvent = (event: KeyboardEvent) =>
+      event.composedPath().some(
+        (node) => node instanceof HTMLElement && (node.isContentEditable || node.matches("input, textarea, select")),
+      );
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!isLocateShortcutDown(event, mac) || isEditableEvent(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.repeat || locateShortcutActive.current) return;
+      locateShortcutActive.current = true;
+      startLocateHold({ fromShortcut: true });
+    };
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (!locateShortcutActive.current || !isLocateShortcutRelease(event, mac)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      locateShortcutActive.current = false;
+      const held = suppressLocateClick.current;
+      stopLocateHold();
+      suppressLocateClick.current = false;
+      if (!held) void locatePlaybackCueRef.current();
+    };
+    const onBlur = () => {
+      if (!locateShortcutActive.current) return;
+      locateShortcutActive.current = false;
+      suppressLocateClick.current = false;
+      stopLocateHold();
+    };
+    document.addEventListener("keydown", onKeyDown, true);
+    document.addEventListener("keyup", onKeyUp, true);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown, true);
+      document.removeEventListener("keyup", onKeyUp, true);
+      window.removeEventListener("blur", onBlur);
+    };
+  }, [collapsed, busy, data?.cues.length]);
+  useEffect(() => {
     if (!sourceOpen) return;
     positionSource();
     window.addEventListener("resize", positionSource);
@@ -884,6 +948,7 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
     if (index < 0) return;
     scrollCue(index);
   }
+  locatePlaybackCueRef.current = locatePlaybackCue;
   async function jumpRail(mark: VideoMark) {
     if (!data) return;
     const range = markCueRange(mark, data.cues, data.selected);
@@ -1024,13 +1089,20 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
       const index = kind !== "comment" && hasTranscript ? cueForTime(data!.cues, time) : -1;
       if (kind === "subtitle" && index < 0) throw Error("当前字幕为空，无法添加字幕批注。");
       const cue = index >= 0 ? data!.cues[index] : undefined;
+      const effectiveKind: VideoMark["kind"] = kind === "keyframe" && cue ? "subtitle" : kind;
       const next = await request({ type: "video-save", videoKey: target.key, url: pageUrl, title: document.title, favicon: "",
-        mark: { kind, time, trackId: cue ? data!.selected : undefined,
+        mark: { kind: effectiveKind, time, trackId: cue ? data!.selected : undefined,
           from: cue ? videoCueRef(cue, index) : undefined,
           to: cue ? videoCueRef(cue, index) : undefined,
           text: cue?.text ?? "", note: quickNote, color: library ? initialHighlightColor(library) : "yellow" }, captureRect });
       setLibrary(next); setQuickNote(""); setQuickExpanded(false);
-      if (options?.fromShortcut) showVideoShortcutToast(`已添加关键帧 · ${subtitleTime(time)}`);
+      if (options?.fromShortcut) {
+        showVideoShortcutToast(
+          effectiveKind === "subtitle"
+            ? `已高亮当前句 · ${subtitleTime(time)}`
+            : `已添加时间点 · ${subtitleTime(time)}`,
+        );
+      }
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       setMarkError(msg);
@@ -1128,6 +1200,73 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
     if (cursor < sEnd) nodes.push(p.text.slice(cursor, sEnd));
     return nodes;
   }
+  useEffect(() => {
+    if (viewMode !== "article" || collapsed || !cleanedParagraphs.length) {
+      setArticleProgress((prev) => (prev === 0 ? prev : 0));
+      setArticleRailDots((prev) => (prev.length === 0 ? prev : []));
+      return;
+    }
+    const body = bodyRef.current;
+    if (!body) return;
+    const updateProgress = () => {
+      const maxScroll = body.scrollHeight - body.clientHeight;
+      if (maxScroll <= 1) {
+        setArticleProgress(100);
+      } else {
+        setArticleProgress(Math.max(0, Math.min(100, (body.scrollTop / maxScroll) * 100)));
+      }
+    };
+    const updateDots = () => {
+      const firstByMarkId = new Map<string, { paragraphIndex: number; mark: VideoMark }>();
+      for (const [pIdx, list] of cleanedMarksByParagraph.entries()) {
+        for (const item of list) {
+          if (!firstByMarkId.has(item.mark.id)) {
+            firstByMarkId.set(item.mark.id, { paragraphIndex: pIdx, mark: item.mark });
+          }
+        }
+      }
+      const totalHeight = Math.max(1, body.scrollHeight);
+      const totalParas = Math.max(1, cleanedParagraphs.length - 1);
+      const dots = [...firstByMarkId.values()]
+        .map(({ paragraphIndex, mark }) => {
+          const el = body.querySelector<HTMLElement>(`.cleaned-para[data-para-index="${paragraphIndex}"]`);
+          const rawPct = el
+            ? ((el.offsetTop + el.offsetHeight * 0.35) / totalHeight) * 100
+            : (paragraphIndex / totalParas) * 100;
+          const preview = [mark.text.trim().slice(0, 60), mark.note.trim().slice(0, 60)].filter(Boolean).join(" · ");
+          return {
+            id: mark.id,
+            paragraphIndex,
+            topPct: Math.max(2, Math.min(98, rawPct)),
+            color: colorInfo(mark.color).hex,
+            title: preview || `${subtitleTime(mark.time)} 高亮`,
+            mark,
+          };
+        })
+        .sort((a, b) => a.topPct - b.topPct);
+      setArticleRailDots(dots);
+    };
+    const refreshAll = () => {
+      updateProgress();
+      updateDots();
+    };
+    const frame = requestAnimationFrame(refreshAll);
+    body.addEventListener("scroll", updateProgress, { passive: true });
+    window.addEventListener("resize", refreshAll);
+    return () => {
+      cancelAnimationFrame(frame);
+      body.removeEventListener("scroll", updateProgress);
+      window.removeEventListener("resize", refreshAll);
+    };
+  }, [viewMode, collapsed, fullscreen, zoomPct, cleanedParagraphs, cleanedMarksByParagraph]);
+  function jumpCleanedParagraph(paragraphIndex: number) {
+    const body = bodyRef.current;
+    const el = body?.querySelector<HTMLElement>(`.cleaned-para[data-para-index="${paragraphIndex}"]`);
+    if (!body || !el) return;
+    const r = el.getBoundingClientRect();
+    const vp = body.getBoundingClientRect();
+    body.scrollTo({ top: body.scrollTop + (r.top + r.bottom - vp.top - vp.bottom) / 2, behavior: "smooth" });
+  }
   function renderCleanedParagraphText(p: CleanedParagraph) {
     const sentences = cleanedSentenceMap.get(p.index) ?? [
       {
@@ -1140,19 +1279,12 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
         text: p.text,
       },
     ];
-    const resolvedMarks: Array<{ mark: VideoMark; quote: string; start: number; end: number }> = [];
-    for (const m of articleMarks) {
-      const resolved = resolveArticleMarkInParagraph(p, m);
-      if (resolved) {
-        resolvedMarks.push({
-          mark: m,
-          quote: p.text.slice(resolved.start, resolved.end),
-          start: resolved.start,
-          end: resolved.end,
-        });
-      }
-    }
-    resolvedMarks.sort((a, b) => a.start - b.start);
+    const resolvedMarks = (cleanedMarksByParagraph.get(p.index) ?? []).map((item) => ({
+      mark: item.mark,
+      quote: p.text.slice(item.start, item.end),
+      start: item.start,
+      end: item.end,
+    }));
 
     if (p.time === null) {
       return renderSentenceWithMarks(
@@ -1311,7 +1443,11 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
       popover={fullscreen ? "manual" : undefined}
       className={`transcript${fullscreen ? " fullscreen" : ""}`}
       aria-label="LocalMark 字幕列表"
-      style={fullscreen ? ({ "--zoom": `${zoomPct}%` } as React.CSSProperties) : undefined}
+      style={
+        fullscreen
+          ? ({ "--zoom": `${zoomPct}%`, "--zoom-scale": String(zoomPct / 100) } as React.CSSProperties)
+          : undefined
+      }
     >
       <header>
         <button
@@ -1407,6 +1543,24 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
                 onClick={() => void jumpRail(mark)} />;
             })}
           </div>}
+          {fullscreen && viewMode === "article" && cleanedParagraphs.length > 0 && (
+            <div className="cleaned-timeline-rail" aria-label="阅读进度与高亮导航">
+              <div className="cleaned-timeline-track">
+                <div className="cleaned-timeline-fill" style={{ height: `${articleProgress}%` }} />
+              </div>
+              {articleRailDots.map((dot) => (
+                <button
+                  key={dot.id}
+                  type="button"
+                  className="cleaned-timeline-dot"
+                  style={{ top: `${dot.topPct}%`, background: dot.color }}
+                  title={dot.title}
+                  aria-label={`跳转到高亮：${dot.title}`}
+                  onClick={() => jumpCleanedParagraph(dot.paragraphIndex)}
+                />
+              ))}
+            </div>
+          )}
           <div
             ref={bodyRef}
             className={`body${following ? " following" : ""}${viewMode === "article" ? " article-mode" : ""}`}
@@ -1459,24 +1613,52 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
                       </HeadingTag>
                     );
                   }
+                  const inlineNotes: VideoMark[] = [];
+                  const seenNoteIds = new Set<string>();
+                  for (const item of cleanedMarksByParagraph.get(p.index) ?? []) {
+                    if (item.isLastSegment && item.mark.note.trim() && !seenNoteIds.has(item.mark.id)) {
+                      seenNoteIds.add(item.mark.id);
+                      inlineNotes.push(item.mark);
+                    }
+                  }
                   return (
-                    <div
-                      key={p.index}
-                      data-para-index={p.index}
-                      className={`subtitle-paragraph cleaned-para${fullscreen || p.time === null ? " no-time" : ""}`}
-                    >
-                      {!fullscreen && p.time !== null && (
-                        <button
-                          type="button"
-                          className="paragraph-time"
-                          onClick={() => void seek({ start: p.time!, end: p.time! + 0.001, text: "" })}
-                          title={`跳转到 ${subtitleTime(p.time)}`}
-                        >
-                          {subtitleTime(p.time)}
-                        </button>
+                    <React.Fragment key={p.index}>
+                      <div
+                        data-para-index={p.index}
+                        className={`subtitle-paragraph cleaned-para${fullscreen || p.time === null ? " no-time" : ""}`}
+                      >
+                        {!fullscreen && p.time !== null && (
+                          <button
+                            type="button"
+                            className="paragraph-time"
+                            onClick={() => void seek({ start: p.time!, end: p.time! + 0.001, text: "" })}
+                            title={`跳转到 ${subtitleTime(p.time)}`}
+                          >
+                            {subtitleTime(p.time)}
+                          </button>
+                        )}
+                        <p className="paragraph-text cleaned-text">{renderCleanedParagraphText(p)}</p>
+                      </div>
+                      {inlineNotes.length > 0 && (
+                        <div className="cleaned-inline-notes">
+                          {inlineNotes.map((noteMark) => (
+                            <button
+                              key={noteMark.id}
+                              type="button"
+                              className="cleaned-inline-note"
+                              style={{ ["--note-color" as string]: colorInfo(noteMark.color).hex }}
+                              title="点击编辑或删除批注"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                editMark(noteMark, e.clientX, e.clientY);
+                              }}
+                            >
+                              {noteMark.note.trim()}
+                            </button>
+                          ))}
+                        </div>
                       )}
-                      <p className="paragraph-text cleaned-text">{renderCleanedParagraphText(p)}</p>
-                    </div>
+                    </React.Fragment>
                   );
                 })}
                 {!fullscreen && cleanedHover && (
@@ -1584,7 +1766,10 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
       {!collapsed && <div className="video-quick-tools">
         <button type="button" className={`icon-button locate-button${following ? " following" : ""}${holdingLocate ? " holding" : ""}`}
           aria-label="定位当前播放字幕" aria-pressed={following}
-          title={following ? "正在跟随当前字幕；长按 1 秒退出，单击立即定位" : "单击定位当前字幕；长按 1 秒开启持续居中"}
+          aria-keyshortcuts={isMacPlatform() ? "Control+G" : "Alt+G"}
+          title={following
+            ? `正在跟随当前字幕（${isMacPlatform() ? "Ctrl+G" : "Alt+G"}）；长按 1 秒退出，单击立即定位`
+            : `单击定位当前字幕；长按 1 秒开启持续居中（${isMacPlatform() ? "Ctrl+G" : "Alt+G"}）`}
           disabled={busy || !data?.cues.length}
           onPointerDown={event => {
             if (!event.isPrimary || event.button !== 0) return;
@@ -1630,7 +1815,7 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
           <Icon name="locate" size={17} />
         </button>
         <button type="button" className="icon-button" aria-label="截图并标注" title="截图" disabled={markBusy} onClick={() => void quickSave("screenshot")}><Icon name="image" size={17} /></button>
-        <button type="button" className="icon-button" aria-label="添加关键帧" aria-keyshortcuts="Alt+B" title="关键帧（Alt+B / Option+B）" disabled={markBusy} onClick={() => void quickSave("keyframe")}><Icon name="bookmark" size={17} /></button>
+        <button type="button" className="icon-button" aria-label="快捷高亮当前句" aria-keyshortcuts="Alt+B" title="快捷高亮当前句（Alt+B / Option+B）" disabled={markBusy} onClick={() => void quickSave("keyframe")}><Icon name="bookmark" size={17} /></button>
         <div className={`quick-input${quickExpanded ? " expanded" : ""}`}>
           <textarea ref={quickInput} aria-label={hasTranscript ? "当前字幕批注" : "当前视频时间点评论"} aria-keyshortcuts="Shift+Enter" title="在页面按 Shift+Enter 快速输入" placeholder={hasTranscript ? "给当前字幕写批注…" : "给当前视频时间点写评论…"} value={quickNote} rows={1} maxLength={100000}
             onFocus={() => setQuickExpanded(true)} onChange={event => setQuickNote(event.target.value)}
@@ -1824,6 +2009,33 @@ export function resolveToastContainer(doc: Document = document): HTMLElement | n
     return fs;
   }
   return doc.body;
+}
+
+export const LOCATE_HOLD_MS = 1000;
+
+export function isMacPlatform(nav: { platform?: string; userAgent?: string } = navigator): boolean {
+  const hint = `${nav.platform ?? ""} ${nav.userAgent ?? ""}`;
+  return /Mac|iPhone|iPad|iPod/i.test(hint);
+}
+
+export function isLocateShortcutDown(
+  event: Pick<KeyboardEvent, "code" | "key" | "ctrlKey" | "altKey" | "metaKey" | "shiftKey" | "isComposing" | "keyCode">,
+  mac = isMacPlatform(),
+): boolean {
+  if (event.isComposing || event.keyCode === 229) return false;
+  if (event.metaKey || event.shiftKey) return false;
+  const isG = event.code === "KeyG" || event.key.toLowerCase() === "g";
+  if (!isG) return false;
+  return mac ? (event.ctrlKey && !event.altKey) : (event.altKey && !event.ctrlKey);
+}
+
+export function isLocateShortcutRelease(
+  event: Pick<KeyboardEvent, "code" | "key">,
+  mac = isMacPlatform(),
+): boolean {
+  if (event.code === "KeyG" || event.key.toLowerCase() === "g") return true;
+  if (mac) return event.key === "Control" || event.code === "ControlLeft" || event.code === "ControlRight";
+  return event.key === "Alt" || event.code === "AltLeft" || event.code === "AltRight";
 }
 
 export function showVideoShortcutToast(text: string, isError = false, doc: Document = document) {
