@@ -313,10 +313,6 @@ function Dashboard() {
             threadStatsByPage={threadStatsByPage}
             filterDivider={layout.filterDivider}
             open={(p) => {
-              const st = inferPageSourceType(p);
-              if (st !== "web" && cloudServerUrl) {
-                void request({ type: "open", url: resolvePageOpenUrl(p, cloudServerUrl) }).catch(() => {});
-              }
               setSelectedId(p.id);
             }}
           />
@@ -390,16 +386,32 @@ function Dashboard() {
                 </fieldset>
                 <div className="detail-source">
                   <span title={page.url}>{page.url}</span>
-                  <button
-                    onClick={() =>
-                      void request({ type: "open", url: page.url }).catch((e) =>
-                        setError(message(e)),
-                      )
-                    }
-                  >
-                    打开原网页
-                    <Icon name="link" size={14} />
-                  </button>
+                  {inferPageSourceType(page) !== "markdown_doc" && (
+                    <button
+                      onClick={() =>
+                        void request({ type: "open", url: page.url }).catch((e) =>
+                          setError(message(e)),
+                        )
+                      }
+                    >
+                      打开原网页
+                      <Icon name="link" size={14} />
+                    </button>
+                  )}
+                  {(inferPageSourceType(page) === "markdown_doc" || Boolean(page.article?.markdown)) &&
+                    cloudServerUrl.trim() && (
+                      <button
+                        onClick={() =>
+                          void request({
+                            type: "open",
+                            url: resolvePageOpenUrl(page, cloudServerUrl, { webOpenMode: "reader" }),
+                          }).catch((e) => setError(message(e)))
+                        }
+                      >
+                        阅读器查看
+                        <Icon name="page" size={14} />
+                      </button>
+                    )}
                 </div>
               </header>
               {selected.issue && (

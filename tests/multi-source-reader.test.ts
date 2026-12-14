@@ -51,7 +51,7 @@ describe("multi-source markdown & document reader helpers", () => {
     expect(sources.get("2")?.links[0]?.href).toBe("https://example.com/2");
   });
 
-  it("routes non-web entries to fullscreen DocumentReader URL while keeping web entries on original URL", () => {
+  it("defaults web/video/podcast entries to original URL, respects reader mode when article exists, and routes markdown_doc to DocumentReader", () => {
     const server = "https://localmark.humensmoc.com/";
 
     const webPage = {
@@ -72,13 +72,32 @@ describe("multi-source markdown & document reader helpers", () => {
       "https://localmark.humensmoc.com/doc/fedcba9876543210",
     );
 
-    const podcastPage = {
+    const podcastPageNoArticle = {
       id: "1122334455667788",
       url: "https://www.xiaoyuzhoufm.com/episode/abc123",
     };
-    expect(inferPageSourceType(podcastPage)).toBe("podcast_transcript");
-    expect(resolvePageOpenUrl(podcastPage, server)).toBe(
-      "https://localmark.humensmoc.com/doc/1122334455667788",
+    expect(inferPageSourceType(podcastPageNoArticle)).toBe("podcast_transcript");
+    expect(resolvePageOpenUrl(podcastPageNoArticle, server)).toBe(
+      "https://www.xiaoyuzhoufm.com/episode/abc123",
+    );
+    expect(resolvePageOpenUrl(podcastPageNoArticle, server, { webOpenMode: "reader" })).toBe(
+      "https://www.xiaoyuzhoufm.com/episode/abc123",
+    );
+
+    const videoPageWithArticle = {
+      id: "aabbccddeeff0011",
+      url: "https://www.bilibili.com/video/BV1test/?p=1",
+      article: {
+        markdown: "# 整理文字版",
+        savedAt: "2026-12-12T00:00:00.000Z",
+      },
+    };
+    expect(inferPageSourceType(videoPageWithArticle)).toBe("video_transcript");
+    expect(resolvePageOpenUrl(videoPageWithArticle, server)).toBe(
+      "https://www.bilibili.com/video/BV1test/?p=1",
+    );
+    expect(resolvePageOpenUrl(videoPageWithArticle, server, { webOpenMode: "reader" })).toBe(
+      "https://localmark.humensmoc.com/doc/aabbccddeeff0011",
     );
   });
 

@@ -124,7 +124,7 @@ function App({ windowId, initial }: { windowId: number; initial: Drafts }) {
       try {
         localStorage.setItem("localmark.sidepanel.webOpenMode", next);
       } catch {}
-      tell(next === "reader" ? "普通网页将优先用阅读器打开（已保存全文时）" : "普通网页将默认打开原网页");
+      tell(next === "reader" ? "点击卡片将优先用阅读器打开（已保存全文/整理稿时）" : "点击卡片将默认打开原网页");
       return next;
     });
   };
@@ -856,10 +856,10 @@ function App({ windowId, initial }: { windowId: number; initial: Drafts }) {
             <button
               type="button"
               className={`sp-open-mode-btn${webOpenMode === "reader" ? " reader" : ""}`}
-              title="切换点击普通网页条目时的默认打开方式（已保存全文时生效）"
+              title="切换点击卡片时的默认打开方式（已保存全文/整理稿时生效）"
               onClick={toggleWebOpenMode}
             >
-              网页：{webOpenMode === "reader" ? "阅读器" : "原网页"}
+              打开：{webOpenMode === "reader" ? "阅读器" : "原网页"}
             </button>
           </div>
         )}

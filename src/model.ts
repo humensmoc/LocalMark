@@ -340,7 +340,7 @@ export function resolvePageOpenUrl(
 ): string {
   const sourceType = inferPageSourceType(page);
   const base = (cloudServerUrl || "").trim().replace(/\/+$/, "");
-  if (sourceType !== "web") {
+  if (sourceType === "markdown_doc") {
     if (base) {
       return `${base}/doc/${encodeURIComponent(page.id)}`;
     }
