@@ -13,7 +13,8 @@ import { transcriptMessage } from "./transcript-async";
 import { Icon } from "./Icon";
 import { TranscriptParagraphs } from "./TranscriptParagraphs";
 import { transcriptMatches } from "./transcript-search";
-import { request } from "./protocol";
+import type { Request } from "./protocol";
+import { createLocalVideoHost, createRemoteVideoHost, installVideoHostAgent, type VideoHost } from "./video-host";
 import { colorInfo, highlightPalette, initialHighlightColor, type Color, type Library, type VideoCueRef, type VideoMark } from "./model";
 import type { CloudAnnotationThread } from "./cloud-store";
 import { cueForTime, markCueRange, videoCueRef, videoMarkLabel, videoMarksForPage, videoPageUrl } from "./video-marks";
@@ -56,14 +57,14 @@ type VideoDraft = {
   expanded: boolean;
   preserveSelection?: boolean;
 };
-function video(site: VideoTarget["site"]) {
-  return document.querySelector<HTMLVideoElement>(
-    site === "youtube"
-      ? "#movie_player video.html5-main-video, #movie_player video"
-      : ".bpx-player-video-wrap video, .bilibili-player-video video, .bpx-player-video-wrap bwp-video",
-  );
-}
-function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: VideoTheme; onToggleTheme: () => void }) {
+function Panel({ target, theme, onToggleTheme, host }: { target: VideoTarget; theme: VideoTheme; onToggleTheme: () => void; host: VideoHost }) {
+  const hostMessage = <T = any,>(message: object, milliseconds: number, reason: string) =>
+    transcriptMessage<T>(message, milliseconds, reason, host.send);
+  const request = async (message: Request): Promise<Library> => {
+    const response = await host.send(message);
+    if (!response?.ok) throw Error(response?.error || "插件连接已断开，请刷新网页");
+    return response.data;
+  };
   const [data, setData] = useState<Transcript | null>(null),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(true),
@@ -115,7 +116,6 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
     shortcutFocus = useRef(false),
     sourceButton = useRef<HTMLButtonElement>(null),
     sourcePopup = useRef<HTMLDivElement>(null),
-    pauseCleanup = useRef<(() => void) | null>(null),
     bodyRef = useRef<HTMLDivElement>(null),
     cleanedArticleRef = useRef<HTMLDivElement>(null),
     finishCleanedSelection = useRef<((event: MouseEvent) => void) | null>(null),
@@ -260,7 +260,7 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
       return;
     }
     try {
-      const resp = await chrome.runtime.sendMessage({
+      const resp = await host.send({
         type: "cloud-threads-list",
         pageId: targetPageId,
       });
@@ -277,7 +277,7 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
   async function loadWorkbenchCache() {
     if (!chrome.runtime?.sendMessage) return;
     try {
-      const draftReply = await chrome.runtime.sendMessage({ type: "video-draft-get", videoKey: target.key });
+      const draftReply = await host.send({ type: "video-draft-get", videoKey: target.key });
       if (alive.current && draftReply?.ok) setDraftArticle(draftReply.data ?? null);
     } catch {
       // ignore
@@ -290,13 +290,13 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
     setCleanStage("正在提交服务器 DeepSeek 整理…");
     try {
       const desc =
-        document.querySelector('meta[name="description"]')?.getAttribute("content") ?? "";
+        host.info().description;
       const author =
-        document.querySelector(".up-name, #owner #channel-name a")?.textContent?.trim() ?? "";
-      const started = await chrome.runtime.sendMessage({
+        host.info().author;
+      const started = await host.send({
         type: "video-clean-start",
         videoKey: target.key,
-        title: document.title,
+        title: host.info().title,
         author,
         description: desc,
         cues: data.cues,
@@ -310,13 +310,13 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
       for (let i = 0; i < 240; i++) {
         await new Promise((r) => setTimeout(r, 2000));
         if (!alive.current) return;
-        const polled = await chrome.runtime.sendMessage({
+        const polled = await host.send({
           type: "video-clean-poll",
           jobId,
           videoKey: target.key,
           serverUrl,
           url: pageUrl,
-          title: document.title,
+          title: host.info().title,
           source: data.selected === "asr-sensevoice" ? "asr" : "official",
           sourceLabel: data.source,
         });
@@ -350,7 +350,7 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
       let initialStage = "";
 
       if (target.site === "bilibili") {
-        const uploaded = await tryBrowserBilibiliAsrUpload(target.key, (stage) => {
+        const uploaded = await host.bilibiliAsrUpload(target.key, (stage) => {
           if (alive.current) setAsrStage(stage);
         });
         if (uploaded) {
@@ -361,9 +361,9 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
       }
 
       if (!jobId) {
-        const started = await chrome.runtime.sendMessage({
+        const started = await host.send({
           type: "video-asr-start",
-          url: location.href,
+          url: host.info().href,
           videoKey: target.key,
         });
         if (!started?.ok || !started.data?.jobId) {
@@ -378,7 +378,7 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
       for (let i = 0; i < 600; i++) {
         await new Promise((r) => setTimeout(r, 2500));
         if (!alive.current) return;
-        const polled = await chrome.runtime.sendMessage({
+        const polled = await host.send({
           type: "video-asr-poll",
           jobId,
           videoKey: target.key,
@@ -420,8 +420,8 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
       if (message?.type === "threads-changed") void loadPageThreads();
       if (message?.type === "video-workbench-changed" && (!message.videoKey || message.videoKey === target.key)) {
         void loadWorkbenchCache();
-        void chrome.runtime
-          .sendMessage({ type: "video-asr-cache-get", videoKey: target.key })
+        void host
+          .send({ type: "video-asr-cache-get", videoKey: target.key })
           .then((reply) => {
             if (alive.current && reply?.ok && reply.data?.cues?.length && (!dataRef.current?.cues.length || dataRef.current.selected === "asr-sensevoice")) {
               setData(reply.data);
@@ -430,6 +430,7 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
           })
           .catch(() => {});
       }
+      if (host.remote) return undefined;
       if (message?.type === "video-seek-time" && message.videoKey === target.key && typeof message.time === "number") {
         void seek({ start: message.time, end: message.time + 0.001, text: "" });
         sendResponse({ ok: true });
@@ -445,8 +446,8 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
       if (message?.type === "video-bilibili-asr-upload" && message.videoKey === target.key) {
         void tryBrowserBilibiliAsrUpload(target.key, (stage) => {
           if (alive.current) setAsrStage(stage);
-          void chrome.runtime
-            .sendMessage({ type: "video-asr-upload-progress", videoKey: target.key, stage })
+          void host
+            .send({ type: "video-asr-upload-progress", videoKey: target.key, stage })
             .catch(() => {});
         })
           .then((result) => sendResponse({ ok: true, result }))
@@ -456,14 +457,14 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
       if (message?.type === "video-get-live-transcript" && message.videoKey === target.key) {
         const cur = dataRef.current;
         const desc =
-          document.querySelector('meta[name="description"]')?.getAttribute("content") ?? "";
+          host.info().description;
         const author =
-          document.querySelector(".up-name, #owner #channel-name a")?.textContent?.trim() ?? "";
+          host.info().author;
         sendResponse({
           ok: true,
           transcript: cur,
           source: cur?.selected === "asr-sensevoice" ? "asr" : cur?.cues.length ? "official" : "none",
-          title: document.title,
+          title: host.info().title,
           author,
           description: desc,
         });
@@ -679,7 +680,7 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
     setSeekError("");
     setLoadingStage("正在连接字幕扩展后台…");
     try {
-      const ping = await transcriptMessage(
+      const ping = await hostMessage(
         { type: "video-transcript-ping" },
         6000,
         "字幕扩展后台未响应（6 秒）。请重新加载 LocalMark 扩展并刷新网页。",
@@ -699,7 +700,7 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
       let response;
       for (let attempt = 0; attempt < 3; attempt++) {
         replied = false;
-        response = await transcriptMessage(
+        response = await hostMessage(
           {
             type: "video-transcript",
             key: target.key,
@@ -725,7 +726,7 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
         );
       if (
         response.data?.key !== target.key ||
-        videoTarget(location.href)?.key !== target.key
+        videoTarget(host.info().href)?.key !== target.key
       )
         return;
       setData(response.data);
@@ -735,7 +736,7 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
       if (alive.current && g === generation.current) {
         if (!refresh && replied) {
           try {
-            const cached = await transcriptMessage(
+            const cached = await hostMessage(
               { type: "video-asr-cache-get", videoKey: target.key },
               2000,
               "ASR 缓存读取超时",
@@ -774,23 +775,23 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
     }
   }
   async function downloadCaptions() {
-    if (!data?.cues.length || downloadBusy || videoTarget(location.href)?.key !== target.key) return;
+    if (!data?.cues.length || downloadBusy || videoTarget(host.info().href)?.key !== target.key) return;
     setDownloadBusy(true);
     setMarkError("");
     try {
       let player: Transcript | undefined;
       if (target.site === "youtube") {
-        const response = await transcriptMessage(
+        const response = await hostMessage(
           { type: "video-transcript", key: target.key, source: "player" },
           20000,
           "读取 YouTube 播放器字幕超时，请稍后重试。",
         );
         if (!response?.ok) throw Error(response?.error || "播放器字幕读取失败。");
         player = response.data;
-        if (player?.key !== target.key || videoTarget(location.href)?.key !== target.key)
+        if (player?.key !== target.key || videoTarget(host.info().href)?.key !== target.key)
           throw Error("视频已切换，请在当前视频重新下载字幕。");
       }
-      downloadTranscript(data, target, document.title, pageUrl, player);
+      downloadTranscript(data, target, host.info().title, pageUrl, player);
     } catch (cause) {
       setMarkError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -807,14 +808,13 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
         if (alive.current) void load(false, true);
       }, 200);
     };
-    document.addEventListener("localmark-native-subtitles", nativeChanged);
+    const stopNative = host.onNativeSubtitles(nativeChanged);
     return () => {
-      document.removeEventListener("localmark-native-subtitles", nativeChanged);
+      stopNative();
       clearTimeout(timer);
       clearTimeout(queuedTimer.current);
       alive.current = false;
       generation.current++;
-      pauseCleanup.current?.();
     };
   }, []);
   useEffect(() => {
@@ -825,7 +825,7 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
         if (pending) return;
         pending = true;
         try {
-          const response = await transcriptMessage(
+          const response = await hostMessage(
             {
               type: "video-playback",
               key: target.key,
@@ -859,7 +859,7 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
       };
     }
     const timer = setInterval(() => {
-      const t = video(target.site)?.currentTime ?? -1;
+      const t = host.time(target.site) ?? -1;
       if (t >= 0) setPlaybackTime(t);
       setCurrent(data?.cues.findIndex((c) => c.start <= t && c.end > t) ?? -1);
     }, 350);
@@ -867,13 +867,13 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
   }, [data, target.site]);
   async function seek(cue: SubtitleCue) {
     setSeekError("");
-    if (videoTarget(location.href)?.key !== target.key) {
+    if (videoTarget(host.info().href)?.key !== target.key) {
       setSeekError("视频已切换，请等待新视频加载。");
       return;
     }
     if (target.site === "gdcvault") {
       try {
-        const response = await transcriptMessage(
+        const response = await hostMessage(
           {
             type: "video-playback",
             key: target.key,
@@ -891,36 +891,8 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
       }
       return;
     }
-    const player = video(target.site);
-    if (!player || player.readyState === 0) {
-      setSeekError("播放器尚未准备好，请等待视频加载后再点击字幕。");
-      return;
-    }
-    if (document.querySelector("#movie_player.ad-showing")) {
-      setSeekError("正在播放广告，请在正片开始后点击字幕。");
-      return;
-    }
-    try {
-      pauseCleanup.current?.();
-      const pause = () => {
-        player.pause();
-        cleanup();
-      };
-      const timer = setTimeout(() => cleanup(), 5000);
-      const cleanup = () => {
-        player.removeEventListener("seeked", pause);
-        clearTimeout(timer);
-        pauseCleanup.current = null;
-      };
-      pauseCleanup.current = cleanup;
-      player.addEventListener("seeked", pause, { once: true });
-      player.pause();
-      player.currentTime = cue.start;
-      player.pause();
-    } catch {
-      pauseCleanup.current?.();
-      setSeekError("播放器未接受跳转，请等待视频加载后重试。");
-    }
+    const failure = await host.seekVideo(target.site, cue.start);
+    if (failure && alive.current) setSeekError(failure);
   }
   function scrollCue(index: number, center = false) {
     const body = bodyRef.current, cue = body?.querySelector<HTMLElement>(`.cue[data-index="${index}"]`);
@@ -946,7 +918,7 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
     if (target.site === "gdcvault") {
       try { time = (await playerState("state")).currentTime; } catch { /* Use the last polled time. */ }
     } else {
-      const liveTime = video(target.site)?.currentTime;
+      const liveTime = host.time(target.site);
       if (liveTime !== undefined && Number.isFinite(liveTime) && liveTime >= 0) time = liveTime;
     }
     const index = cueForTime(data.cues, time);
@@ -962,6 +934,7 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
   }
   useEffect(() => {
     const listener = (message: { type?: string; action?: string; id?: string; key?: string }, sender: chrome.runtime.MessageSender, reply: (value: unknown) => void) => {
+      if (host.remote) return false;
       if (message?.type === "video-quick-keyframe") {
         if (sender.id !== chrome.runtime.id) return false;
         void quickSaveRef.current("keyframe", { fromShortcut: true });
@@ -984,7 +957,7 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
     return () => chrome.runtime.onMessage?.removeListener(listener);
   }, [marks, data, target.key]);
   useEffect(() => {
-    if (deepLinkDone.current || target.site !== "gdcvault" || !playerReady) return;
+    if (host.remote || deepLinkDone.current || target.site !== "gdcvault" || !playerReady) return;
     const time = Number(location.hash.match(/^#localmark-time=([\d.]+)$/)?.[1]);
     deepLinkDone.current = true;
     if (Number.isFinite(time) && time >= 0) void seek({ start: time, end: time + 0.001, text: "" });
@@ -1000,7 +973,7 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
     setMarkBusy(true); setMarkError("");
     try {
       const next = await request({ type: "video-save", videoKey: target.key, url: pageUrl,
-        title: document.title, favicon: "", mark: { id: draft.id, expectedUpdatedAt: draft.old?.updatedAt,
+        title: host.info().title, favicon: "", mark: { id: draft.id, expectedUpdatedAt: draft.old?.updatedAt,
           expectedMark: draft.old ? JSON.stringify(draft.old) : undefined, kind: draft.kind, time: draft.time,
           trackId: draft.trackId, from: draft.from, to: draft.to, text: draft.text,
           note: draft.note, color: color ?? draft.color } });
@@ -1012,7 +985,7 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
           ? savedMarks.find((m) => m.id === draft.id)
           : savedMarks[savedMarks.length - 1];
         if (savedPage) {
-          const aiResp = await chrome.runtime.sendMessage({
+          const aiResp = await host.send({
             type: "cloud-thread-ask",
             pageId: savedPage.id,
             url: pageUrl,
@@ -1046,7 +1019,7 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
     finally { setMarkBusy(false); }
   }
   async function playerState(action: "state" | "freeze" | "resume") {
-    const response = await transcriptMessage({ type: "video-playback", key: target.key, action }, 12000, "播放器未响应。");
+    const response = await hostMessage({ type: "video-playback", key: target.key, action }, 12000, "播放器未响应。");
     if (!response?.ok) throw Error(response?.error || "播放器未响应。");
     return response.data as { currentTime: number; wasPlaying: boolean; viewportWidth: number; viewportHeight: number;
       videoRect: { left: number; top: number; width: number; height: number } };
@@ -1055,47 +1028,17 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
     if (markBusy || ((kind === "subtitle" || kind === "comment") && !quickNote.trim())) return;
     if (kind === "subtitle" && !hasTranscript) return;
     setMarkBusy(true); setMarkError("");
-    let resume = false, savedScroll: [number, number] | null = null;
+    let captureToken = "";
     try {
-      let time: number, captureRect: CaptureRect | undefined;
-      if (target.site === "gdcvault") {
-        const iframe = document.querySelector<HTMLIFrameElement>("#player #container iframe, #player .left_column iframe");
-        const state = await playerState(kind === "screenshot" ? "freeze" : "state");
-        resume = kind === "screenshot" && state.wasPlaying;
-        time = state.currentTime;
-        if (kind === "screenshot" && iframe) {
-          savedScroll = [scrollX, scrollY]; iframe.scrollIntoView({ block: "center" });
-          await new Promise(resolve => requestAnimationFrame(resolve));
-        }
-        if (kind === "screenshot") {
-          const frame = iframe?.getBoundingClientRect();
-          if (!frame) throw Error("无法找到 GDC Vault 视频画面。");
-          const sx = frame.width / state.viewportWidth, sy = frame.height / state.viewportHeight;
-          captureRect = { left: frame.left + state.videoRect.left * sx, top: frame.top + state.videoRect.top * sy,
-            width: state.videoRect.width * sx, height: state.videoRect.height * sy,
-            viewportWidth: innerWidth, viewportHeight: innerHeight };
-        }
-      } else {
-        const player = video(target.site);
-        if (!player || !player.readyState) throw Error("播放器尚未准备好。");
-        time = player.currentTime;
-        if (kind === "screenshot") {
-          resume = !player.paused; player.pause();
-          savedScroll = [scrollX, scrollY]; player.scrollIntoView({ block: "center" });
-          await new Promise(resolve => requestAnimationFrame(resolve));
-        }
-        if (kind === "screenshot") {
-          const rect = player.getBoundingClientRect();
-          captureRect = { left: rect.left, top: rect.top, width: rect.width, height: rect.height,
-            viewportWidth: innerWidth, viewportHeight: innerHeight };
-        }
-      }
+      const captured = await host.capture(target.site, target.key, kind === "screenshot" ? "screenshot" : kind === "keyframe" ? "keyframe" : kind === "comment" ? "comment" : "subtitle");
+      captureToken = captured.token;
+      const time = captured.time, captureRect: CaptureRect | undefined = captured.captureRect;
       if (!Number.isFinite(time) || time < 0) throw Error("无法读取当前播放时间，请等待视频加载后重试。");
       const index = kind !== "comment" && hasTranscript ? cueForTime(data!.cues, time) : -1;
       if (kind === "subtitle" && index < 0) throw Error("当前字幕为空，无法添加字幕批注。");
       const cue = index >= 0 ? data!.cues[index] : undefined;
       const effectiveKind: VideoMark["kind"] = kind === "keyframe" && cue ? "subtitle" : kind;
-      const next = await request({ type: "video-save", videoKey: target.key, url: pageUrl, title: document.title, favicon: "",
+      const next = await request({ type: "video-save", videoKey: target.key, url: pageUrl, title: host.info().title, favicon: "",
         mark: { kind: effectiveKind, time, trackId: cue ? data!.selected : undefined,
           from: cue ? videoCueRef(cue, index) : undefined,
           to: cue ? videoCueRef(cue, index) : undefined,
@@ -1114,11 +1057,7 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
       if (options?.fromShortcut) showVideoShortcutToast(`打标失败：${msg}`, true);
     }
     finally {
-      if (resume) {
-        if (target.site === "gdcvault") await playerState("resume").catch(() => {});
-        else void video(target.site)?.play().catch(() => {});
-      }
-      if (savedScroll) scrollTo(savedScroll[0], savedScroll[1]);
+      if (captureToken) await host.release(captureToken).catch(() => {});
       setMarkBusy(false);
     }
   }
@@ -2093,6 +2032,9 @@ export function mountVideoTranscript() {
   )
     return () => {};
   document.getElementById(HOST)?.remove();
+  const localHost = createLocalVideoHost();
+  // Serves the side panel's "视频" tab (same panel, driven over messages).
+  const disposeAgent = installVideoHostAgent();
   let host: HTMLElement | null = null,
     root: Root | null = null,
     key = "",
@@ -2205,7 +2147,7 @@ export function mountVideoTranscript() {
     if (host.getAttribute("data-theme") !== theme)
       host.setAttribute("data-theme", theme);
     if (renderedTheme !== theme) {
-      root?.render(<Panel key={key} target={target} theme={theme} onToggleTheme={toggleTheme} />);
+      root?.render(<Panel key={key} target={target} theme={theme} onToggleTheme={toggleTheme} host={localHost} />);
       renderedTheme = theme;
     }
     if (host.parentElement !== parent || host.nextElementSibling !== before)
@@ -2224,6 +2166,55 @@ export function mountVideoTranscript() {
   return () => {
     disposed = true;
     clearInterval(timer);
+    disposeAgent();
     clear();
   };
+}
+
+/**
+ * The same transcript panel rendered in the extension side panel ("视频" tab), driving the
+ * video in `tabId` through the page agent. Stays usable while the video is fullscreen,
+ * because Chrome keeps the side panel visible next to a fullscreen tab.
+ */
+export function SidePanelVideoTranscript({ tabId, target, href, title }: { tabId: number; target: VideoTarget; href: string; title: string }) {
+  const hostRef = useRef<HTMLDivElement>(null);
+  const [theme, setTheme] = useState<VideoTheme>("dark");
+  const rootRef = useRef<Root | null>(null);
+  // href/title only seed the host until its first poll; they must not recreate it.
+  const videoHost = useMemo(() => createRemoteVideoHost(tabId, target.site, { href, title }), [tabId, target.key, target.site]);
+  useEffect(() => () => videoHost.dispose(), [videoHost]);
+  useEffect(() => {
+    void chrome.storage.local.get(THEME_STORAGE_KEY).then((values) => {
+      const saved = values[THEME_STORAGE_KEY];
+      if (saved === "dark" || saved === "light") setTheme(saved);
+    });
+  }, []);
+  useEffect(() => {
+    const node = hostRef.current;
+    if (!node || rootRef.current) return;
+    const shadow = node.shadowRoot ?? node.attachShadow({ mode: "open" });
+    const sheet = document.createElement("style");
+    const mount = document.createElement("div");
+    sheet.textContent = style;
+    shadow.replaceChildren(sheet, mount);
+    rootRef.current = createRoot(mount);
+    return () => {
+      const root = rootRef.current;
+      rootRef.current = null;
+      // Unmount after the current render pass; React warns on synchronous nested unmounts.
+      setTimeout(() => root?.unmount(), 0);
+    };
+  }, []);
+  useEffect(() => {
+    hostRef.current?.setAttribute("data-theme", theme);
+    const toggle = () => {
+      const next: VideoTheme = theme === "dark" ? "light" : "dark";
+      setTheme(next);
+      void chrome.storage.local.set({ [THEME_STORAGE_KEY]: next });
+    };
+    rootRef.current?.render(
+      <Panel key={`${tabId}:${target.key}`} target={target} theme={theme} onToggleTheme={toggle} host={videoHost} />,
+    );
+  }, [theme, videoHost, tabId, target]);
+  return <div ref={hostRef} className="sidepanel-video-transcript" data-placement="sidepanel" data-theme={theme} />;
 }

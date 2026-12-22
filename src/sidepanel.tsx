@@ -49,6 +49,7 @@ import { MetadataImport } from "./MetadataImport";
 import { SiteIcon } from "./SiteIcon";
 import { PageRating } from "./PageRating";
 import { VideoWorkbench } from "./VideoWorkbench";
+import { SidePanelVideoTranscript } from "./VideoTranscript";
 import { PageCard } from "./PageCard";
 import { ensurePageBridge } from "./toolbar";
 import { SIDEBAR_PRESENCE_PORT, closeSidePanel, type PageInfo } from "./page-bridge";
@@ -63,7 +64,7 @@ function App({ windowId, initial }: { windowId: number; initial: Drafts }) {
   const [lib, setLib] = useState<Library>(emptyLibrary()),
     [page, setPage] = useState<PageInfo | null>(null),
     [pageError, setPageError] = useState(""),
-    [tab, setTab] = useState<"recent" | "tags" | "current">("current"),
+    [tab, setTab] = useState<"recent" | "tags" | "current" | "video">("current"),
     [search, setSearch] = useState(""),
     [searchCollapsed, setSearchCollapsed] = useState(() => {
       try {
@@ -130,6 +131,13 @@ function App({ windowId, initial }: { windowId: number; initial: Drafts }) {
   };
   const rawUrl = page?.url ?? "";
   const url = rawUrl && videoTarget(rawUrl) ? videoPageUrl(videoTarget(rawUrl)!) : rawUrl;
+  // The "视频" tab only exists on video pages. While the next page is still connecting
+  // (page is null, no error) keep it, so reloading the same video does not reset the tab.
+  const onVideoPage = !!rawUrl && !!videoTarget(rawUrl);
+  const showVideoTab = onVideoPage || (tab === "video" && !page && !pageError);
+  useEffect(() => {
+    if (tab === "video" && !showVideoTab) setTab("current");
+  }, [tab, showVideoTab]);
   useEffect(() => {
     if (!lib.taxonomy) return;
     setFilter(old => {
@@ -789,6 +797,7 @@ function App({ windowId, initial }: { windowId: number; initial: Drafts }) {
               ["recent", "clock", "最近网页"],
               ["tags", "tag", "标签"],
               ["current", "pen", "当前页面"],
+              ...(showVideoTab ? ([["video", "eye", "视频"]] as const) : []),
             ] as const
           ).map(([key, icon, label]) => (
             <button
@@ -801,7 +810,7 @@ function App({ windowId, initial }: { windowId: number; initial: Drafts }) {
             </button>
           ))}
         </nav>
-        {tab !== "current" && (
+        {tab !== "current" && tab !== "video" && (
           <div className={`search search-collapsible${searchCollapsed ? " collapsed" : ""}`}>
             <div className="search-header">
               <button
@@ -836,7 +845,7 @@ function App({ windowId, initial }: { windowId: number; initial: Drafts }) {
             )}
           </div>
         )}
-        {tab !== "current" && (
+        {tab !== "current" && tab !== "video" && (
           <div className="sp-source-bar">
             <div className="sp-source-pills" role="group" aria-label="媒介筛选">
               {(
@@ -868,7 +877,22 @@ function App({ windowId, initial }: { windowId: number; initial: Drafts }) {
             </button>
           </div>
         )}
-        <div className={tab === "tags" ? "scroll tag-scroll" : "scroll"}>
+        {tab === "video" && (
+          <div className="video-tab">
+            {typeof activeTab.current === "number" && onVideoPage ? (
+              <SidePanelVideoTranscript
+                key={`${activeTab.current}:${videoTarget(rawUrl)!.key}`}
+                tabId={activeTab.current}
+                target={videoTarget(rawUrl)!}
+                href={rawUrl}
+                title={current?.title ?? page?.title ?? ""}
+              />
+            ) : (
+              <div className="page-unavailable" role="status">正在连接当前视频…</div>
+            )}
+          </div>
+        )}
+        <div className={tab === "tags" ? "scroll tag-scroll" : "scroll"} hidden={tab === "video"}>
           {tab === "recent" && (
             <>
               <div className="section-title">

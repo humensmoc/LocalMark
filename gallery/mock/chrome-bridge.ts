@@ -20,6 +20,9 @@ export interface ChromeMockOptions {
   matchFirstPageToActiveUrl?: boolean;
 }
 
+declare const __LOCALMARK_VERSION__: string;
+let galleryVideoTime = 28;
+
 export function installChromeMock(options: ChromeMockOptions = {}) {
   let library: Library = createInitialLibrary();
   if (options.matchFirstPageToActiveUrl && options.activeUrl) {
@@ -353,7 +356,7 @@ export function installChromeMock(options: ChromeMockOptions = {}) {
       }
 
       case "video-transcript-ping":
-        return { ok: true, version: "0.4.12" };
+        return { ok: true, version: __LOCALMARK_VERSION__ };
 
       case "video-draft-get":
         return { ok: true, data: videoDraft };
@@ -460,6 +463,24 @@ export function installChromeMock(options: ChromeMockOptions = {}) {
         postMessage: () => {},
       }),
       sendMessage: async (_tabId: number, msg: any) => {
+        // Side panel "视频" tab -> page agent (src/video-host.ts). The gallery has no real
+        // video tab, so answer as the agent would, relaying to the mock background.
+        if (msg?.type === "localmark-video-host") {
+          const req = msg.request ?? {};
+          if (req.op === "relay") return { ok: true, data: await handleMessage(req.message) };
+          if (req.op === "state") {
+            galleryVideoTime = Math.min(galleryVideoTime + 0.3, 210);
+            return {
+              ok: true,
+              data: { href: activeUrl, title: activeTitle, description: "", author: "LocalMark Design Lab",
+                time: galleryVideoTime, nativeVersion: 0, version: __LOCALMARK_VERSION__ },
+            };
+          }
+          if (req.op === "seek") { galleryVideoTime = Number(req.seconds) || 0; return { ok: true, data: "" }; }
+          if (req.op === "capture") return { ok: true, data: { time: galleryVideoTime, token: "gallery" } };
+          if (req.op === "release") return { ok: true };
+          return { ok: false, error: "样式工作台不支持该操作。" };
+        }
         if (msg?.type === "ping" || msg?.type === "page-info") {
           const p = allPages().find((x) => x.url === activeUrl);
           return {

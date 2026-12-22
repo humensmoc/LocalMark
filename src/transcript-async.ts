@@ -22,10 +22,11 @@ export async function transcriptMessage<T = any>(
   message: object,
   milliseconds: number,
   reason: string,
+  send: (message: object) => Promise<any> = (m) => chrome.runtime.sendMessage(m),
 ): Promise<T> {
   try {
     return await transcriptDeadline(
-      chrome.runtime.sendMessage(message),
+      send(message),
       milliseconds,
       reason,
     );

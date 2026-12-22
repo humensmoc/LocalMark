@@ -12,6 +12,27 @@
 
 ## 0.4 系列：全媒介闭环与文档版本化
 
+### 0.4.15 · 2026-12-22 · 「视频」页签只在视频页显示；修复侧边栏连接中切到「视频」页签时整页崩溃
+
+- 需求：用户要求非视频页面的侧边栏不显示「视频」页签。
+- 改动（`src/sidepanel.tsx`）：
+  - 当前页为 B 站 / YouTube / GDC Vault 视频时才显示「视频」页签；切到非视频页（或页面无法摘录）时，若正停留在「视频」页签则自动回到「当前页面」。切换标签页时侧边栏会先短暂处于“连接中”（页面数据为空），此期间保留「视频」页签，避免刷新同一视频时被踢回「当前页面」。
+  - 修复：`videoTarget("")` 对空地址会抛错。0.4.14 中若停留在「视频」页签时侧边栏重新连接（切换/刷新标签页），渲染期调用 `videoTarget(rawUrl)` 会让整个侧边栏崩溃；改为先判空（`onVideoPage`）。本轮开发中新增的判断也曾触发同一错误，已在工作台中发现并修复。
+- 从 `0.4.14` 递增至 `0.4.15`，同步 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json`，重建 `dist`。
+- 验证：`npm run build`（含 `tsc --noEmit`）通过，`dist/manifest.json` 为 `0.4.15`；Vitest 43 个文件 345 项通过，`tests/multi-source-reader.test.ts` 仍为既有加载期 `SyntaxError`。工作台实测：普通网页侧边栏只有「最近网页 / 标签 / 当前页面」三个页签，示例视频页为四个页签，「视频」页签加载 11 段字幕。“停留在视频页签时切到非视频页自动回到当前页面”未能在工作台模拟，未实测。
+
+### 0.4.14 · 2026-12-22 · 侧边栏新增「视频」页签（完整视频字幕面板，全屏时可标记）；撤回 0.4.13 悬浮窗「当前页面」页签
+
+- 需求澄清：用户实际要的是在 Chrome 侧边栏「最近网页 / 标签 / 当前页面」旁增加一个页签，显示与页内视频悬浮窗相同的字幕标记界面；视频全屏时 Chrome 侧边栏仍可见，而页内悬浮窗会被盖住或遮挡画面。0.4.13 把「当前页面」放进悬浮窗是误解，按用户要求去掉，悬浮窗恢复原样。用户选择「完整复刻悬浮窗」，悬浮窗本身保持不变。
+- 改动：
+  - 新增 `src/video-host.ts`：字幕面板与视频页之间的宿主层。本地宿主即原有行为（直接读写 `<video>`、`document`、`chrome.runtime`）；远程宿主供侧边栏使用：所有扩展消息经视频页内容脚本中转（后台仍以视频标签页为 sender，因此字幕读取、截图 `captureVisibleTab`、`video-save` 来源校验等全部沿用），并每 300ms 轮询页面标题/简介/作者/播放时间、原生字幕变更计数；跳转、关键帧/截图取景与恢复、B 站浏览器端 ASR 上传都由页内代理调用同一份本地实现完成。页内脚本与侧边栏构建版本不一致时提示刷新视频网页。
+  - `src/VideoTranscript.tsx`：`Panel` 改为通过 `host` 访问页面与扩展，删除面板内直接的 DOM/播放器访问；`mountVideoTranscript` 安装页内代理并传入本地宿主；新增 `SidePanelVideoTranscript`（独立 Shadow DOM，复用 `video-transcript.css`，主题沿用悬浮窗主题偏好）。只应由页内悬浮窗响应的定向消息（快捷键关键帧、侧栏标注跳转/编辑、`video-seek-time`、打开整理全屏、ASR 上传、实时字幕读取）及 GDC 深链在侧边栏实例中跳过，避免重复执行。
+  - `src/sidepanel.tsx` / `src/sidepanel.css`：新增「视频」页签；非视频页显示说明；面板在侧边栏中占满高度。`src/video-transcript.css` 增加 `data-placement="sidepanel"` 布局规则。`src/transcript-async.ts` 的 `transcriptMessage` 支持自定义发送函数。
+  - 撤回 0.4.13 的悬浮窗「当前页面」页签（删除 `src/VideoPageMeta.tsx` 及相关样式）；保留 0.4.13 的同步整理稿还原修复（`snapshotToCleanedMarkdown`）。
+  - 开发期工作台：`gallery/mock/chrome-bridge.ts` 模拟页内代理协议、版本改用构建版本；`gallery/frames/sidepanel.html?video=1` 打开示例视频页侧边栏。
+- 从 `0.4.13` 递增至 `0.4.14`，同步 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json`，重建 `dist`。
+- 验证：`npm run build`（含 `tsc --noEmit`）通过，`dist/manifest.json` 为 `0.4.14`；新增 `tests/video-host-relay.test.ts`（中转保持消息原样、轮询取得标题与播放时间、页内跳转、旧版页面脚本拒绝中转）；Vitest 43 个文件 345 项通过，`tests/multi-source-reader.test.ts` 仍为既有加载期 `SyntaxError`。工作台实测：侧边栏出现「最近网页 / 标签 / 当前页面 / 视频」四个页签，「视频」页签经中转加载 11 段字幕、标注与批注，占满侧边栏高度；点击 1:37 时间戳后当前句跟随到该段；快速批注保存成功并即时显示；「整理文字版」正常渲染 5 段；页内悬浮窗仍正常加载与跟随（工作台假 `<video>` 无 `readyState`，点击跳转提示“播放器尚未准备好”，与改动前相同）。未在真实 B 站全屏、截图关键帧、GDC Vault 与 YouTube 页面实测。
+
 ### 0.4.13 · 2026-12-22 · 视频页内面板新增「当前页面」页签；修复另一设备整理稿显示 == 与批注标记
 
 - 状态更新（2026-12-22）：本版悬浮窗「当前页面」页签属需求误解，已在 `0.4.14` 按用户要求撤回；同步整理稿还原修复保留。

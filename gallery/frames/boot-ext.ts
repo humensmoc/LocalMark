@@ -1,5 +1,6 @@
 import { initFrameThemeSync } from "../mock/theme-sync";
 import { installChromeMock } from "../mock/chrome-bridge";
+import { DEMO_VIDEO_KEY, DEMO_VIDEO_URL } from "../mock/fixtures";
 
 initFrameThemeSync();
 
@@ -13,7 +14,12 @@ if (page === "content") {
   });
   void import("../../src/content.tsx");
 } else if (page === "sidepanel") {
-  installChromeMock();
+  // ?video=1 opens the side panel on the demo video page (for the "视频" tab).
+  installChromeMock(
+    new URLSearchParams(location.search).has("video")
+      ? { activeUrl: DEMO_VIDEO_URL, activeTitle: "多端知识工具如何做整体前端样式重构与设计系统落地", videoKey: DEMO_VIDEO_KEY }
+      : {},
+  );
   void import("../../src/sidepanel.tsx");
 } else if (page === "dashboard") {
   installChromeMock();

@@ -699,3 +699,11 @@ footer .theme-toggle {
 .cleaned-inline-note:hover {
   background: color-mix(in srgb, var(--note-color) 20%, var(--surface, var(--bg)));
 }
+
+/* Rendered in the extension side panel ("视频" tab): fill the available height. */
+:host([data-placement="sidepanel"]) { height: 100%; }
+:host([data-placement="sidepanel"]) > div { height: 100%; }
+:host([data-placement="sidepanel"]) .transcript:not(.fullscreen) { height: 100%; display: flex; flex-direction: column; border-radius: 10px; }
+:host([data-placement="sidepanel"]) .transcript:not(.fullscreen) .body-shell { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+:host([data-placement="sidepanel"]) .transcript:not(.fullscreen) .body { flex: 1; min-height: 0; max-height: none; }
+:host([data-placement="sidepanel"]) .transcript:not(.fullscreen) .body.following { padding-block: max(0px, calc(50% - 1em)); }
