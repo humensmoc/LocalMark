@@ -12,6 +12,20 @@
 
 ## 0.4 系列：全媒介闭环与文档版本化
 
+### 0.4.13 · 2026-12-22 · 视频页内面板新增「当前页面」页签；修复另一设备整理稿显示 == 与批注标记
+
+- 状态更新（2026-12-22）：本版悬浮窗「当前页面」页签属需求误解，已在 `0.4.14` 按用户要求撤回；同步整理稿还原修复保留。
+
+- 需求：用户希望全屏看视频时也能给视频打分、设分类、加标签、写评论（Chrome 侧边栏在全屏时不可见，只有页内字幕面板可见），并要求入口放在面板顶部、与侧边栏「最近网页 / 标签 / 当前页面」同样的页签位置，不放在底部。
+- 改动：
+  - `src/VideoTranscript.tsx`：面板顶部页签行改为始终显示——有整理稿时为「时间轴字幕 / 整理文字版 / 当前页面」，无整理稿时为「字幕 / 当前页面」。切到「当前页面」时隐藏（不卸载）字幕正文与快捷批注栏，保留滚动位置与监听；Shift+Enter 快捷批注会自动切回字幕页签；整理稿进度条在离开/返回页签时重新计算。
+  - 新增 `src/VideoPageMeta.tsx`：评分（5 星 + 清除）、主分类（搜索/新建）、标签（已有标签移除、回车新建、常用标签一键添加）、评论（Ctrl+Enter 保存、放弃修改、他处已更新提示），复用侧边栏同一组 `page-rating` / `page-category` / `page-tag` / `page-comment` 后台消息，数据与侧边栏完全一致。样式独立写入 `src/video-transcript.css`（`.page-meta*`），避免把侧边栏通用 `.row` / `.error` 等规则带进面板 Shadow DOM；全屏模式下居中、加大字号与评论框。
+  - 修复跨设备整理稿显示：上传的整理稿以导出快照（含 `==高亮==`、`> [!note]` 批注块和「原字幕摘录与批注」小节）存入 `page.article.markdown`，另一台设备没有本机草稿时直接解析该快照，会在「整理文字版」中显示字面 `==`、`> [!note]` 段落和摘录小节。新增 `snapshotToCleanedMarkdown()`（`src/video-ai.ts`），页内面板与侧边栏工作台（`src/VideoWorkbench.tsx`，含从同步稿重新上传）回退读取同步稿时先还原为纯整理稿；高亮与批注仍由同步的 `page.videoMarks` 渲染。
+- 澄清：页内面板「时间轴字幕 / 整理文字版」切换只在存在整理稿（本机草稿或已同步的上传稿）时出现；用户截图中的视频在侧边栏显示「整理：未整理」，因此没有该切换，属预期。
+- 从 `0.4.12` 递增至 `0.4.13`，同步 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json`，重建 `dist`。
+- 验证：`npm run build` 通过，`dist/manifest.json` 为 `0.4.13`；新增 `tests/video-article-snapshot-roundtrip.test.ts`（快照还原后段落与原整理稿一致）；Vitest 42 个文件 343 项通过，`tests/multi-source-reader.test.ts` 仍为既有的加载期 `SyntaxError`。在开发期样式工作台（`gallery/frames/video.html`，假数据）中实测：三个页签正常切换，「当前页面」评分改为 3 星、添加标签、切换分类均成功，面板全屏模式下居中显示，切回「整理文字版」后正文恢复。未在真实 B 站页面与双设备云同步环境中实测。
+- 其他：本轮发现前一轮用 Python 文本模式写入导致 `Progression.md`、`package-lock.json`、`src/VideoTranscript.tsx`、`src/VideoWorkbench.tsx` 被改为 CRLF，已恢复为 LF；新增本地 `.claude/launch.json`（工作台预览启动配置）。
+
 ### 0.4.12 · 2026-12-14 · 修复侧边栏确认验收后本页问答全部消失
 
 - 原因：用户在侧边栏「当前页面」对 AI 已回复的标注点击「确认验收」后，问答区消失、卡片退回显示「待处理」按钮。排查确认服务端线程已为 `resolved` 且 AI 回复仍在，问题在前端：后台在状态变更后广播 `threads-changed`，侧边栏的消息监听器只在挂载时注册一次（依赖数组为空），闭包中的 `current` 停留在首次渲染时的空值，`loadCurrentThreads()` 取不到页面 id 后执行 `setPageThreads([])`，把本页所有线程清空。追问、重新待处理同样会触发；关闭再打开侧边栏或切换标签页后才恢复。
@@ -28,6 +42,7 @@
 - 2026-12-14 · `deep-precision-scheme-and-gallery-fixes`：根据用户反馈（初版切换差异不明显；保留内容卡片内部排布、其余元素可大胆改造；不必保留原绿色标识色；先深度打磨「极简精密」风格），定位初版差异不明显根因（扩展端 `src/ui.css`/`sidepanel.css`/`dashboard.css`/`settings.css` 大量使用硬编码色值未走 CSS 变量），并完成两项更新：①新增 `gallery/themes/precision.css` 深度重构「方案 A · 极简精密（深度版）」，放弃原绿色、改用 Linear/Vercel 风格的冷电光靛蓝（`#5E6AD2`/`#6E7BF2`）+ 纯中性碳灰/锌白三层明度阶梯 + 1px 精细描边 + 分段式顶栏 Tab + 等宽数字/快捷键样式，同时补齐扩展端亮/暗双模式支持并严格保留卡片内部排布；②顺手修复工作台 Mock 桥接 3 处遗留问题（补齐 `chrome.scripting`、`ping` 返回完整 `PageInfo` 让侧边栏「当前页面」完整渲染；补齐 `video-transcript-ping` 版本校验与移除写死暗色偏好让视频浮层正常加载字幕并支持亮/暗切换）。已通过本机 Chrome Playwright 截屏核对原版与方案 A（暗色/亮色）对比，确认侧边栏、视频字幕浮层、仪表盘与网页端风格统一且差异显著。核对版本源均为 `0.4.12`，本轮仅改开发期 `gallery/`，无插件功能改动，未重建 `dist`。
 - 2026-12-14 · `precision-v2-layout-rework`：用户反馈方案 A 看起来「跟没改一样」，要求先分析原因并放开到布局层面重做（仍只改方案 A）。原因分析：①总览墙 iframe 缩放到约 0.5，细线与色差在缩略图里不可见；②v1 只换了色板和描边，布局骨架、间距、字号、卡片外观几乎一致，且卡片本身占屏幕最大面积；③网页端与扩展端有硬编码色值与更高权重选择器，部分绿色（分类徽标、悬浮球）未被覆盖；④v1 的 `dashboard-header nav` 等规则还让仪表盘顶栏换行。v2 重写 `gallery/themes/precision.css`：侧边栏改为左侧图标轨 + 等宽状态栏；仪表盘改为 44px 命令栏顶栏 + 52px 图标轨 + 等宽状态栏；设置页改为左侧粘性标题栏 + 右侧文档式分段；网页端列表改为左侧 200px 筛选列 + 自适应宽网格；去掉卡片发光背景，统一等宽数字、靛蓝强调色；并补齐亮色模式遗留的硬编码深色块。卡片内部排布未改。已用本机 Chrome 1:1 截图核对暗/亮色（侧边栏、仪表盘、设置页、网页列表、阅读器、视频浮层）；亮色下仪表盘卡片摘要文字仍偏淡，待下一轮。版本源均为 `0.4.12`，仅改开发期 `gallery/`，无插件功能改动，未重建 `dist`。
 - 2026-12-14 · `commit-and-push-dev-gallery`：按用户要求将当前未完成的开发期样式工作台底座（`gallery/`、`scripts/dev-gallery.mjs`、`package.json` 的 `dev:gallery` 脚本与 `Progression.md` 演进记录）打包为独立提交并推送至 `origin/master`，按明确要求未重建 `dist`。核对 `package.json`、`package-lock.json`（顶层与根包）、`public/manifest.json`、`dist/manifest.json` 均为 `0.4.12`，本轮无插件功能改动。
+- 2026-12-22 · `video-panel-page-meta-and-article-sync-qa`：用户提议在视频页内悬浮字幕面板（全屏可见）中加入侧边栏「当前页面」的评分、分类、标签、评论区，以便全屏时标记视频；并询问在一台设备整理并上传视频文字版后另一台设备是否同步。排查结论：①上传（`VideoWorkbench.uploadDraft`）经 `page-article` 写入页面记录的 `page.article`，该页随云端同步（`HybridCloudSync`，登录云端账号时每分钟 `retry-sync` 闹钟触发）到其他设备；侧边栏工作台与页内面板在无本机草稿时都回退读取 `page.article.markdown`，另一台设备应显示「已整理 / 已同步」并可直接全屏阅读；字幕标注 `page.videoMarks` 同样随页面同步。②本机草稿 `video:draft:<key>`、ASR 字幕缓存 `video:asr:<key>` 只存本机，不同步；未上传的整理稿或另一台设备未登录同一云端账号（仅本地文件夹模式）时不会同步。③页内面板已持有完整 `library` 快照（含 taxonomy），可复用 `PageRating`/`PageCategory`/`PageTags`/`PageComment` 及现有 `page-rating`/`page-category`/`page-tag`/`page-comment` 消息实现，但需把相关样式注入面板 Shadow DOM。状态：功能方案待用户确认、未实施；跨设备同步结论基于代码核对，未实机双设备验证。版本源均为 `0.4.12`，本轮无插件功能改动，未重建 `dist`。
 
 ### 0.4.11 · 2026-12-13 · 视频字幕定位与持续跟随快捷键（Mac Ctrl+G / Win Alt+G）
 

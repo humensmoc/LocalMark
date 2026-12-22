@@ -209,6 +209,25 @@ export function normalizeChunkTimestamps(
   return { markdown: out.join("\n\n"), lastTime };
 }
 
+/**
+ * Turn an uploaded video article snapshot (see buildVideoArticleSnapshot) back into plain
+ * cleaned markdown. Devices without a local draft only have the synced snapshot, whose
+ * `==highlight==` marks, `> [!note]` callouts and trailing excerpt section are re-rendered
+ * from page.videoMarks and would otherwise show up as literal text.
+ */
+export function snapshotToCleanedMarkdown(markdown: string): string {
+  const blocks = markdown.replace(/\r\n/g, "\n").split(/\n{2,}/);
+  const kept: string[] = [];
+  for (const raw of blocks) {
+    const block = raw.trim();
+    if (!block) continue;
+    if (/^#{1,3}\s+原字幕摘录与批注\s*$/.test(block)) break;
+    if (/^>\s*\[!note\]/i.test(block)) continue;
+    kept.push(block.replace(/==([^=\n]+)==/g, "$1"));
+  }
+  return kept.join("\n\n");
+}
+
 export function parseCleanedParagraphs(markdown: string): CleanedParagraph[] {
   const blocks = markdown
     .replace(/\r\n/g, "\n")

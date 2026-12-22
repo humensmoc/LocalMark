@@ -30,6 +30,7 @@ import {
   extractCleanedSelectionSegments,
   parseCleanedParagraphs,
   parseTimestampTag,
+  snapshotToCleanedMarkdown,
   resolveCleanedMarksByParagraph,
   type CleanedParagraph,
   type CleanedSentence,
@@ -140,7 +141,11 @@ function Panel({ target, theme, onToggleTheme }: { target: VideoTarget; theme: V
   const marks = useMemo(() => videoMarksForPage(page, target.key), [page, target.key]);
   const subtitleMarks = marks.filter((m) => m.trackId !== "deepseek-article");
   const hasTranscript = !!data?.cues.length && !error && !busy;
-  const cleanedMarkdown = draftArticle?.markdown || page?.article?.markdown || "";
+  const syncedArticleMarkdown = page?.article?.markdown || "";
+  const cleanedMarkdown = useMemo(
+    () => draftArticle?.markdown || (syncedArticleMarkdown ? snapshotToCleanedMarkdown(syncedArticleMarkdown) : ""),
+    [draftArticle?.markdown, syncedArticleMarkdown],
+  );
   const cleanedParagraphs = useMemo(
     () => (cleanedMarkdown ? parseCleanedParagraphs(cleanedMarkdown) : []),
     [cleanedMarkdown],

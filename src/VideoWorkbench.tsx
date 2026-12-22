@@ -6,6 +6,7 @@ import { videoMarksForPage } from "./video-marks";
 import {
   buildVideoArticleSnapshot,
   loadVideoAiSettings,
+  snapshotToCleanedMarkdown,
   type VideoArticleDraft,
 } from "./video-ai";
 
@@ -198,7 +199,8 @@ export function VideoWorkbench({
 
   if (!target) return null;
 
-  const cleanedMarkdown = draft?.markdown || page?.article?.markdown || "";
+  const syncedArticleMarkdown = page?.article?.markdown ? snapshotToCleanedMarkdown(page.article.markdown) : "";
+  const cleanedMarkdown = draft?.markdown || syncedArticleMarkdown;
   const uploaded =
     Boolean(page?.article?.savedAt) &&
     (!draft?.updatedAt || (draft.uploadedAt && draft.uploadedAt >= draft.updatedAt));
@@ -274,7 +276,7 @@ export function VideoWorkbench({
 
   async function uploadDraft(targetDraft?: VideoArticleDraft) {
     if (!target || uploadBusy) return;
-    const md = targetDraft?.markdown || draft?.markdown || page?.article?.markdown || "";
+    const md = targetDraft?.markdown || draft?.markdown || syncedArticleMarkdown;
     if (!md) {
       setError("尚未生成整理文字版，无法上传。");
       return;
