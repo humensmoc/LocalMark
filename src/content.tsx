@@ -15,6 +15,7 @@ import {
   type Page,
 } from "./model";
 import { captureSelection, HOST, Painter } from "./anchors";
+import { caretAt, edgeRects, extensionCandidate, markSpan, resizeRange, type ResizeEdge } from "./mark-resize";
 import { captureArticleSnapshot } from "./article-capture";
 import { captureElement, locateElement } from "./element-anchors";
 import { ElementOverlays, ElementPicker, ElementPickButton, AnnotationVisibilityButton, SidePanelButton } from "./ElementUI";
@@ -55,8 +56,73 @@ type Draft = {
   expanded: boolean;
   url: string;
   preserveSelection?: boolean;
+  /** Live text range while an existing highlight's edges are being adjusted. */
+  range?: Range;
+  /** The draft's range differs from the saved highlight; that mark is hidden meanwhile. */
+  resized?: boolean;
+  /** A new selection that overlaps or touches this existing highlight. */
+  merge?: { id: string; range: Range };
 };
 const painter = new Painter();
+// Set after an edge drag so the trailing click doesn't open or close a note.
+let suppressClickUntil = 0;
+const hiddenMarkId = (d: Draft | null | undefined) => d?.resized && d.id ? d.id : undefined;
+const paintable = (marks: Mark[], d: Draft | null | undefined) => {
+  const id = hiddenMarkId(d);
+  return id ? marks.filter(m => m.id !== id) : marks;
+};
+function ResizeHandles({ range, onPreview, onCommit }: {
+  range: Range;
+  onPreview: (range: Range) => void;
+  onCommit: (range: Range, origin: Range) => void;
+}) {
+  const [dragging, setDragging] = useState<ResizeEdge | null>(null);
+  const stop = useRef<(() => void) | null>(null);
+  useEffect(() => () => stop.current?.(), []);
+  const edges = edgeRects(range);
+  if (!edges) return null;
+  const begin = (edge: ResizeEdge, event: React.PointerEvent) => {
+    if (event.button !== 0) return;
+    // Also suppresses the compatibility mousedown, so the page starts no selection.
+    event.preventDefault();
+    event.stopPropagation();
+    const origin = range.cloneRange();
+    let latest: Range | null = null;
+    const move = (e: PointerEvent) => {
+      const point = caretAt(e.clientX, e.clientY);
+      const next = point && resizeRange(origin, edge, point);
+      if (next) { latest = next; onPreview(next); }
+    };
+    const end = () => {
+      stop.current?.();
+      suppressClickUntil = Date.now() + 400;
+      if (latest) onCommit(latest, origin);
+    };
+    stop.current = () => {
+      window.removeEventListener("pointermove", move, true);
+      window.removeEventListener("pointerup", end, true);
+      window.removeEventListener("pointercancel", end, true);
+      stop.current = null;
+      setDragging(null);
+    };
+    window.addEventListener("pointermove", move, true);
+    window.addEventListener("pointerup", end, true);
+    window.addEventListener("pointercancel", end, true);
+    setDragging(edge);
+  };
+  return (
+    <div className={"resize-handles" + (dragging ? " dragging" : "")}>
+      <span className="resize-handle start" role="slider" aria-label="拖动调整高亮起点"
+        title="拖动调整高亮起点"
+        style={{ left: edges.start.left, top: edges.start.top, height: edges.start.height }}
+        onPointerDown={e => begin("start", e)} />
+      <span className="resize-handle end" role="slider" aria-label="拖动调整高亮终点"
+        title="拖动调整高亮终点"
+        style={{ left: edges.end.right, top: edges.end.top, height: edges.end.height }}
+        onPointerDown={e => begin("end", e)} />
+    </div>
+  );
+}
 const instance = {
   host: null as HTMLElement | null,
   shadow: null as ShadowRoot | null,
@@ -151,6 +217,17 @@ function App() {
     else api?.delete("wc-draft-selection");
     return () => api?.delete("wc-draft-selection");
   }, [draft?.anchor, draft?.preserveSelection, !!draft?.note]);
+  useLayoutEffect(() => {
+    const api = (CSS as unknown as { highlights?: { set(name: string, value: unknown): void; delete(name: string): void } }).highlights;
+    const H = (window as unknown as { Highlight?: new (...ranges: Range[]) => unknown }).Highlight;
+    const show = (name: string, range?: Range) => {
+      if (api && H && range?.commonAncestorContainer.isConnected) api.set(name, new H(range));
+      else api?.delete(name);
+    };
+    show("wc-draft-resize", draft?.resized ? draft.range : undefined);
+    show("wc-draft-merge", draft?.merge?.range);
+    return () => { api?.delete("wc-draft-resize"); api?.delete("wc-draft-merge"); };
+  }, [draft?.range, draft?.resized, draft?.merge]);
   const showElementButton = pageToolEnabled(lib, "element");
   const showVisibilityButton = pageToolEnabled(lib, "visibility");
   async function load(refresh = false) {
@@ -372,7 +449,7 @@ function App() {
       if (paintTimer) return;
       paintTimer = setTimeout(() => {
         paintTimer = undefined;
-        painter.paint(snapshot.current.activeAnnotations, true);
+        painter.paint(paintable(snapshot.current.activeAnnotations, snapshot.current.draft), true);
         setGeometry((v) => v + 1);
         publish();
       }, 250);
@@ -434,6 +511,7 @@ function App() {
         instance.dispose();
         return;
       }
+      if (Date.now() < suppressClickUntil) return;
       const fromVideoTranscript = videoSelectionPending;
       videoSelectionPending = false;
       if (
@@ -462,6 +540,10 @@ function App() {
       if (captured.warning) tell(captured.warning);
       const selectionUrl = canonicalUrl(location.href);
       const binding = snapshot.current.url === selectionUrl ? snapshot.current.rebind : null;
+      const extension = binding || snapshot.current.sharedOverlay ? null : extensionCandidate(r,
+        (snapshot.current.current?.annotations ?? [])
+          .filter(m => m.anchor.kind !== "element" && !painter.approximate.has(m.id))
+          .map(m => ({ id: m.id, ranges: painter.exactRanges(m.id) })));
       setUrl(selectionUrl);
       setError("");
       setHover(null);
@@ -479,6 +561,7 @@ function App() {
         expanded: !!binding,
         url: selectionUrl,
         preserveSelection: true,
+        merge: extension ? { id: extension.id, range: extension.union } : undefined,
       });
     };
     const move = (e: MouseEvent) => {
@@ -529,6 +612,13 @@ function App() {
         ? previous : { ids, x: e.clientX, y: e.clientY });
     };
     const click = (e: MouseEvent) => {
+      if (Date.now() < suppressClickUntil &&
+        !e.composedPath().some((n) => n instanceof Element && n.id === HOST)) {
+        suppressClickUntil = 0;
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
       // Focusing the note may collapse the page selection before its trailing click.
       if (selectionClickPending) { selectionClickPending = false; return; }
       if (snapshot.current.picking) return;
@@ -603,10 +693,10 @@ function App() {
   }, []);
   useEffect(() => {
     painter.setVisible(marksVisible);
-    painter.paint(activeAnnotations, true);
+    painter.paint(paintable(activeAnnotations, draft), true);
     publish();
     setGeometry((v) => v + 1);
-  }, [url, paintKey, marksVisible]);
+  }, [url, paintKey, marksVisible, hiddenMarkId(draft)]);
   useEffect(() => {
     painter.updateCommentIndicators(activeAnnotations);
   }, [url, commentKey]);
@@ -635,12 +725,16 @@ function App() {
   useEffect(() => {
     if (overlaps?.ids.length === 1) {
       const m = current?.annotations.find((a) => a.id === overlaps.ids[0]);
-      if (m) edit(m, overlaps.x, overlaps.y);
+      if (!m) return;
+      // Open below the highlight's last line so the editor never covers its end handle.
+      const span = m.anchor.kind === "element" ? null : markSpan(painter.exactRanges(m.id));
+      const last = span && edgeRects(span)?.end;
+      edit(m, overlaps.x, last && last.bottom + 12 > overlaps.y ? last.bottom + 12 : overlaps.y);
     }
   }, [overlaps]);
-  async function save(color?: Color, options?: { needAi?: boolean }) {
-    if (!draft || busy) return;
-    const d = draft;
+  async function save(color?: Color, options?: { needAi?: boolean; draft?: Draft }) {
+    const d = options?.draft ?? draft;
+    if (!d || busy) return;
     const needAi = Boolean(options?.needAi);
     if (d.url !== canonicalUrl(location.href)) {
       setError("页面已改变，请重新选择文字");
@@ -744,6 +838,56 @@ function App() {
       setBusy(false);
     }
   }
+  /** Turn a new overlapping selection into an extension of the existing highlight and save it. */
+  function extendMerge() {
+    const d = draft;
+    if (!d?.merge || busy) return;
+    const mark = current?.annotations.find(m => m.id === d.merge!.id);
+    const captured = mark && captureSelection(d.merge.range);
+    if (!mark || !captured) {
+      setError("无法扩展这条高亮，请重新选择文字");
+      return;
+    }
+    const next: Draft = {
+      anchor: captured.anchor,
+      text: captured.text,
+      note: d.note.trim() ? (mark.note.trim() ? mark.note + "\n" + d.note : d.note) : mark.note,
+      color: mark.color,
+      id: mark.id,
+      expectedUpdatedAt: mark.updatedAt,
+      expectedMark: JSON.stringify(mark),
+      x: d.x,
+      y: d.y,
+      expanded: d.expanded,
+      url: d.url,
+      range: d.merge.range,
+      resized: true,
+    };
+    selectedRange.current = d.merge.range;
+    setDraft(next);
+    void save(undefined, { draft: next });
+  }
+  function previewResize(range: Range) {
+    setDraft(d => d && { ...d, range, resized: true });
+  }
+  function commitResize(range: Range, origin: Range) {
+    const captured = captureSelection(range);
+    if (!captured) {
+      tell("这段范围无法作为高亮，请换个位置");
+      setDraft(d => d && { ...d, range: origin });
+      return;
+    }
+    if (captured.warning) tell(captured.warning);
+    setDraft(d => d && { ...d, anchor: captured.anchor, text: captured.text, range, resized: true, expanded: true });
+  }
+  function restoreResize() {
+    const mark = current?.annotations.find(m => m.id === draft?.id);
+    if (!mark) return;
+    setDraft(d => d && { ...d, anchor: mark.anchor, text: mark.text, range: undefined, resized: false });
+  }
+  const resizeSpan = draft?.id && draft.anchor.kind !== "element" && marksVisible && !sharedOverlay &&
+    !picking && !painter.approximate.has(draft.id)
+    ? draft.range ?? markSpan(painter.exactRanges(draft.id)) : null;
   async function remove(p: Page, m: Mark) {
     try {
       const next = await request({
@@ -982,6 +1126,8 @@ function App() {
           <button onClick={() => setRebind(null)}>取消</button>
         </div>
       )}
+      {resizeSpan?.commonAncestorContainer.isConnected && !busy && <ResizeHandles key={draft!.id}
+        range={resizeSpan} onPreview={previewResize} onCommit={commitResize} />}
       <FloatingPresence>{draft && (
         <Floating className="editor" x={draft.x} y={draft.y}
           focusRef={noteRef} draggable positionKey={draft.anchor}>
@@ -1010,6 +1156,21 @@ function App() {
                 <Icon name="close" size={15} />
               </button>
             </div>
+            {draft.merge && !draft.id && (
+              <div className="composer-range" role="status">
+                <span>与已有高亮相连，可直接并入</span>
+                <button type="button" className="primary" disabled={busy}
+                  title="把这段文字并入原高亮，保留原批注和颜色"
+                  onMouseDown={event => event.preventDefault()}
+                  onClick={extendMerge}>扩展原高亮</button>
+              </div>
+            )}
+            {draft.resized && draft.id && (
+              <div className="composer-range" role="status">
+                <span className="composer-range-text">范围已调整：{(draft.text ?? draft.anchor.exact).slice(0, 40)}</span>
+                <button type="button" disabled={busy} onClick={restoreResize}>还原</button>
+              </div>
+            )}
             <div className="composer-input">
             <textarea ref={noteRef} id="wc-note" aria-label="批注" rows={1} maxLength={100000}
               placeholder="写下想法或向 AI 提问（Enter 保存，Cmd/Ctrl+Enter 待处理）…" value={draft.note} disabled={busy}

@@ -1199,3 +1199,13 @@ small {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.composer-range { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 0 6px; padding: 5px 6px 5px 8px; border: 1px solid #2f5c4f; border-radius: 6px; background: #17312a; font-size: 12px; color: #a7dcc9; }
+.composer-range button { flex-shrink: 0; padding: 2px 9px; font-size: 12px; line-height: 20px; border-radius: 5px; }
+.composer-range-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.resize-handle { position: fixed; width: 14px; margin-left: -7px; cursor: col-resize; pointer-events: auto; touch-action: none; }
+.resize-handle::before { content: ""; position: absolute; left: 6px; top: 0; bottom: 0; width: 2px; background: #c07a00; border-radius: 1px; }
+.resize-handle::after { content: ""; position: absolute; left: 2px; width: 10px; height: 10px; border-radius: 50%; background: #c07a00; border: 1.5px solid #fff; box-sizing: border-box; }
+.resize-handle.start::after { top: -9px; }
+.resize-handle.end::after { bottom: -9px; }
+.resize-handle:hover::before, .resize-handle:hover::after { background: #e08f00; }
+.resize-handles.dragging .resize-handle { pointer-events: none; }

@@ -40,3 +40,13 @@
   text-decoration: underline solid #10b981;
   text-underline-offset: 2px;
 }
+::highlight(wc-draft-resize) {
+  background: #ffd25e;
+  color: #17231f;
+  text-decoration: underline 2px #c07a00;
+  text-underline-offset: 3px;
+}
+::highlight(wc-draft-merge) {
+  text-decoration: underline dashed 2px #10b981;
+  text-underline-offset: 3px;
+}

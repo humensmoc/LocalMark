@@ -336,6 +336,8 @@ export class Painter {
     });
   }
   private allRanges = new Map<string, Range[]>();
+  /** Painted (exact) text ranges of a mark; empty for element or unlocated marks. */
+  exactRanges(id: string): readonly Range[] { return this.allRanges.get(id) ?? []; }
   approximate = new Set<string>();
   excerpts = new Map<string, string>();
   private colors: Color[] = ["yellow", "green", "blue", "pink", "purple"];
